@@ -225,6 +225,15 @@ def cmd_maintenance_update(args):
                     continue
                 if not loaded:
                     continue
+                if w in failed:
+                    # Its runJobs.php failed (for example, out of memory),
+                    # so jobs are still queued and would race the rebuild.
+                    print(
+                        "\nSkipping rebuildData.php for wiki '%s': "
+                        "runJobs.php failed." % w,
+                        file=sys.stderr,
+                    )
+                    continue
                 print("\n=== rebuildData.php (%s) ===" % w, file=sys.stderr)
                 # Match the playbook: SMW rebuild failures don't
                 # poison the overall rc — the wiki may simply not have
