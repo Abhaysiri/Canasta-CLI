@@ -91,16 +91,6 @@ def cmd_rebuild(args):
     if _helpers._refuse_unfinished_pull(inst_id, inst):
         return 1
 
-    if _helpers._is_k8s(inst):
-        print(
-            "Error: 'canasta rebuild' is only supported for Compose "
-            "instances. For Kubernetes instances with a custom image, "
-            "rebuild and push the image to a registry, then run "
-            "'canasta upgrade'.",
-            file=sys.stderr,
-        )
-        return 1
-
     # Layer the rendered docker-compose.sidecars.yml only when
     # config/sidecars.yaml declares sidecars — the same file set the
     # Ansible stop/start path uses. Without it, `down`/`up -d` run with
@@ -150,25 +140,5 @@ def cmd_rebuild(args):
         return 0
 
     print("Restarting containers to pick up the rebuilt image...")
-    env = _helpers._sync_compose_profiles(inst)
-    _helpers._backfill_db_defaults(inst)
-    # The same steps cmd_start leaves to Ansible: the restart playbook runs
-    # them, so it does the restart.
-    if (_helpers._uses_wiki_db_account(env)
-            or _helpers._crowdsec_setup_pending(inst, env)
-            or _helpers._missing_db_password(inst, env)):
-        args.id = inst_id
-        return _helpers.AnsibleHandoff("restart")
-    rc = _helpers._run_compose(
-        inst_id, inst, ["down"], include_sidecars=has_sidecars)
-    if rc != 0:
-        return rc
-    rc = _helpers._run_compose(
-        inst_id, inst, ["up", "-d"], include_sidecars=has_sidecars)
-    if rc != 0:
-        _helpers._dump_compose_failure(inst, include_sidecars=has_sidecars)
-        return rc
-    rc = _helpers._wait_web_ready(inst_id, inst)
-    if rc == 0:
-        _helpers._rootless_operator_chown(inst)
-    return rc
+    args.id = inst_id
+    return _helpers.AnsibleHandoff("restart")

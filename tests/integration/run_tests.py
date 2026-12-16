@@ -36,10 +36,6 @@ REPO_ROOT = os.environ.get(
 )
 CANASTA_BIN = os.path.join(REPO_ROOT, "canasta-native")
 
-# k8s_tests imports the harness from this module by name, which a script
-# run as __main__ does not otherwise have.
-sys.modules.setdefault("run_tests", sys.modules[__name__])
-
 
 class SkipTest(Exception):
     """Raised when a test's prerequisites are not met."""
@@ -98,10 +94,14 @@ def require_docker():
 
 
 class TestInstance:
-    def __init__(self, test_id):
+    def __init__(self, test_id, config_dir=None):
+        """config_dir shares another instance's registry, and with it the
+        host's edge and OpenSearch cluster, whose state lives there too.
+        The instance that created a config directory removes it."""
         self.id = test_id
         self.work_dir = tempfile.mkdtemp(prefix="canasta-int-work-")
-        self.config_dir = tempfile.mkdtemp(prefix="canasta-int-conf-")
+        self._owns_config_dir = config_dir is None
+        self.config_dir = config_dir or tempfile.mkdtemp(prefix="canasta-int-conf-")
         self.http_port, self.https_port = next_port()
         self.env_file = os.path.join(self.work_dir, "test.env")
         with open(self.env_file, "w") as f:
@@ -225,16 +225,19 @@ class TestInstance:
             ["sudo", "rm", "-rf", self.work_dir],
             capture_output=True,
         )
-        shutil.rmtree(self.config_dir, ignore_errors=True)
+        if self._owns_config_dir:
+            shutil.rmtree(self.config_dir, ignore_errors=True)
         return ok
 
 
-def wait_for_wiki(http_port, timeout=300):
+def wait_for_wiki(http_port, timeout=300, host="localhost"):
     """Poll MediaWiki API until responsive or timeout."""
-    return wait_for_wiki_at_path(http_port, "/w/api.php", timeout=timeout)
+    return wait_for_wiki_at_path(http_port, "/w/api.php", timeout=timeout,
+                                 host=host)
 
 
-def wait_for_wiki_at_path(http_port, api_path="/w/api.php", timeout=300):
+def wait_for_wiki_at_path(http_port, api_path="/w/api.php", timeout=300,
+                          host="localhost"):
     """Poll MediaWiki API at an arbitrary path until responsive or timeout."""
     api_url = (
         "http://127.0.0.1:%s%s"
@@ -254,8 +257,8 @@ def wait_for_wiki_at_path(http_port, api_path="/w/api.php", timeout=300):
             req = urllib.request.Request(api_url)
             # Match the URL stored in wikis.yaml so FarmConfigLoader routes
             # correctly. Tests use non-standard HTTP_PORT with
-            # TLS_MODE=off, so wikis.yaml stores localhost:<port>.
-            req.add_header("Host", "localhost:%s" % http_port)
+            # TLS_MODE=off, so wikis.yaml stores <host>:<port>.
+            req.add_header("Host", "%s:%s" % (host, http_port))
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read())
                 if "query" in data:
@@ -404,6 +407,21 @@ def test_lifecycle(inst):
     assert "RUNNING" in output, (
         "Instance should show RUNNING status:\n%s" % output
     )
+
+    print("Checking status...")
+    output = inst.run_quiet("status", "-i", inst.id)
+    assert "Status:       RUNNING" in output, output
+    assert "Containers:" in output and "web" in output, output
+
+    print("Checking image prune --dry-run removes nothing...")
+    images_before = subprocess.run(
+        [container_runtime(), "images", "-q"], capture_output=True, text=True,
+    ).stdout.split()
+    inst.run_ok("image", "prune", "--dry-run")
+    images_after = subprocess.run(
+        [container_runtime(), "images", "-q"], capture_output=True, text=True,
+    ).stdout.split()
+    assert images_after == images_before, "a dry run removed images"
 
 
 def test_import_export(inst):
@@ -569,7 +587,7 @@ def test_upgrade_rebuilds_buildable(inst):
 
 
 def _cli_canasta_version():
-    with open(os.path.join(REPO_ROOT, "CANASTA_VERSION")) as f:
+    with open(os.path.join(REPO_ROOT, "VERSION")) as f:
         return f.read().strip()
 
 
@@ -595,7 +613,7 @@ def test_canasta_base(inst):
     # The first canasta-base release that shares Canasta's version tags.
     older = "3.6.0"
     assert older != current, (
-        "the older pin must differ from CANASTA_VERSION (%s)" % current
+        "the older pin must differ from VERSION (%s)" % current
     )
 
     print("Creating instance on canasta-base...")
@@ -617,6 +635,19 @@ def test_canasta_base(inst):
         for k, v in env.items():
             f.write("%s=%s\n" % (k, v))
 
+    print("Verifying upgrade refuses an earlier line without its checks...")
+    _, rc = inst.run("upgrade")
+    assert rc != 0, (
+        "upgrade moved an instance from %s without the earlier CLI's "
+        "checks for the new major" % older
+    )
+    assert read_env(inst.env_path())["CANASTA_IMAGE"] == "%s:%s" % (repo, older)
+
+    # What the earlier major's CLI records once every instance passes its
+    # checks for this major.
+    with open(os.path.join(inst.config_dir, "major_move"), "w") as f:
+        f.write("%s\n" % current.split(".")[0])
+
     print("Running upgrade...")
     inst.run_ok("upgrade")
 
@@ -637,10 +668,14 @@ def test_build_from_overlay(inst):
     src = os.path.join(src_root, "Canasta")
     os.makedirs(src, exist_ok=True)
 
+    arg_marker = "/tmp/canasta-build-arg-ci"
+
     def write_dockerfile(value):
         with open(os.path.join(src, "Dockerfile"), "w") as f:
             f.write("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n"
-                    "RUN echo %s > %s\n" % (value, marker))
+                    "ARG CI_MARKER=unset\n"
+                    "RUN echo %s > %s && echo $CI_MARKER > %s\n"
+                    % (value, marker, arg_marker))
 
     write_dockerfile("first")
     print("Creating instance from an overlay source (--build-from)...")
@@ -666,6 +701,25 @@ def test_build_from_overlay(inst):
         "upgrade did not rebuild the image from the recorded source"
     )
     wait_for_wiki(inst.http_port)
+
+    print("Setting a build argument rebuilds the image with it...")
+    output = inst.run_quiet("image", "build-args", "-i", inst.id)
+    assert "No build arguments recorded" in output, output
+    inst.run_ok("image", "set-build-arg", "-i", inst.id, "CI_MARKER=third")
+    assert "CI_MARKER=third" in inst.run_quiet(
+        "image", "build-args", "-i", inst.id)
+    assert _image_file(image, arg_marker) == "third", (
+        "set-build-arg did not rebuild with the argument"
+    )
+
+    print("Unsetting it without a rebuild only drops the record...")
+    inst.run_ok("image", "unset-build-arg", "-i", inst.id, "CI_MARKER",
+                "--no-rebuild")
+    output = inst.run_quiet("image", "build-args", "-i", inst.id)
+    assert "No build arguments recorded" in output, output
+    assert _image_file(image, arg_marker) == "third", (
+        "unset-build-arg --no-rebuild rebuilt the image"
+    )
 
 
 def _clone_canasta(inst):
@@ -1033,7 +1087,7 @@ def test_reconcile(inst):
     and converges the running containers without a disruptive stop.
 
     Introduces config/runtime drift by hand-injecting a stale profile
-    (elasticsearch) into .env's COMPOSE_PROFILES while the feature flag stays
+    (redis) into .env's COMPOSE_PROFILES while CANASTA_ENABLE_REDIS stays
     off. reconcile must strip the stale profile back out (its source of truth
     is the flags, not the raw list) and leave the wiki serving.
     """
@@ -1048,16 +1102,16 @@ def test_reconcile(inst):
     print("Introducing drift: injecting a stale profile into COMPOSE_PROFILES...")
     env = read_env(inst.env_path())
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
-    assert "elasticsearch" not in profiles, (
-        "precondition: elasticsearch profile should be absent"
+    assert "redis" not in profiles, (
+        "precondition: redis profile should be absent"
     )
-    drifted = ",".join(profiles + ["elasticsearch"])
+    drifted = ",".join(profiles + ["redis"])
     inst.run_ok(
         "config", "set", "-i", inst.id,
         "COMPOSE_PROFILES=%s" % drifted, "--force", "--no-restart",
     )
     env = read_env(inst.env_path())
-    assert "elasticsearch" in env.get("COMPOSE_PROFILES", ""), (
+    assert "redis" in env.get("COMPOSE_PROFILES", "").split(","), (
         "drift not seeded: %s" % env.get("COMPOSE_PROFILES")
     )
 
@@ -1070,8 +1124,8 @@ def test_reconcile(inst):
     print("Verifying the stale profile was healed out of COMPOSE_PROFILES...")
     env = read_env(inst.env_path())
     healed = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
-    assert "elasticsearch" not in healed, (
-        "reconcile did not strip the stale elasticsearch profile: %s"
+    assert "redis" not in healed, (
+        "reconcile did not strip the stale redis profile: %s"
         % env.get("COMPOSE_PROFILES")
     )
 
@@ -1226,6 +1280,17 @@ def test_backup(inst):
         "Snapshot tag not found in list output"
     )
 
+    if shutil.which("crontab") is None:
+        raise SkipTest("crontab not installed")
+    print("Setting, listing and removing a backup schedule...")
+    inst.run_ok("backup", "schedule", "set", "-i", inst.id, "17 3 * * *",
+                "--keep-daily", "7")
+    listed = inst.run_quiet("backup", "schedule", "list", "-i", inst.id)
+    assert "scheduled for backup at: 17 3 * * *" in listed, listed
+    inst.run_ok("backup", "schedule", "remove", "-i", inst.id)
+    listed = inst.run_quiet("backup", "schedule", "list", "-i", inst.id)
+    assert "No backup schedule found" in listed, listed
+
     print("Simulating data loss...")
     subprocess.run(
         [
@@ -1358,6 +1423,12 @@ def test_backup_extra_database(inst):
         "extra database was not restored; a declared database must "
         "round-trip through backup and restore:\n%s" % restored
     )
+
+    print("Removing the database from the backups...")
+    inst.run_ok("backup", "databases", "remove", "-i", inst.id,
+                "main_cargo")
+    after = inst.run_quiet("backup", "databases", "list", "-i", inst.id)
+    assert "main_cargo" not in after, after
 
     shutil.rmtree(backup_dir, ignore_errors=True)
 
@@ -1852,6 +1923,32 @@ def test_gitops_join(inst):
         assert "hosta" in names, (
             "re-attach dropped the other host 'hosta'; got: %r" % names
         )
+
+        def remote_hosts():
+            a_path = inst.instance_path()
+            rc, _ = _git(a_path, "fetch", "-q", "origin")
+            assert rc == 0, "git fetch failed in A"
+            rc, text = _git(a_path, "cat-file", "--filters",
+                            "origin/main:hosts/hosts.yaml")
+            assert rc == 0, "cannot read the remote's hosts.yaml"
+            return {h.get("name"): h.get("role", "both")
+                    for h in yaml.safe_load(text).get("hosts", [])}
+
+        print("Making B a sink from A...")
+        inst.run_ok("gitops", "set-role", "-i", inst.id,
+                    "--host-name", "hostb", "--role", "sink")
+        assert remote_hosts().get("hostb") == "sink", remote_hosts()
+
+        print("A host cannot remove itself...")
+        _, rc = inst.run("gitops", "remove-host", "-i", inst.id,
+                         "--host-name", "hosta")
+        assert rc != 0, "remove-host removed the host it ran on"
+
+        print("Removing B from the repository from A...")
+        inst.run_ok("gitops", "remove-host", "-i", inst.id,
+                    "--host-name", "hostb")
+        hosts = remote_hosts()
+        assert "hostb" not in hosts and "hosta" in hosts, hosts
     finally:
         inst_b.cleanup()
 
@@ -2149,6 +2246,11 @@ def test_wiki_farm(inst):
 
     print("Verifying main wiki still accessible after add...")
     wait_for_wiki(inst.http_port, timeout=120)
+
+    print("Checking both wikis with wiki-check...")
+    output = inst.run_quiet("wiki-check", "-i", inst.id)
+    for wiki_id in ("main", "docs"):
+        assert "Wiki '%s' is reachable" % wiki_id in output, output
 
     print("Removing docs wiki...")
     inst.run_ok("remove", "-i", inst.id, "-w", "docs", "-y")
@@ -2572,7 +2674,7 @@ def test_gitops_pull_diff(inst):
 
 
 def test_version(inst):
-    """`canasta version` reports a version string and orchestrator info."""
+    """`canasta version` reports a version string."""
     output = inst.run_quiet("version")
     # The output format is governed by playbooks/version.yml; we just
     # need to confirm the command runs and emits something. The exact
@@ -2695,6 +2797,13 @@ def test_maintenance(inst):
         "maintenance", "script", "-i", inst.id, "-w", "main",
         "showSiteStats.php",
     )
+
+    print("Listing extensions with maintenance scripts...")
+    output = inst.run_quiet("maintenance", "extension", "-i", inst.id)
+    assert "CirrusSearch" in output, output
+    _, rc = inst.run("maintenance", "extension", "-i", inst.id, "-w", "main",
+                     "Cite;id")
+    assert rc != 0, "an invalid extension script name was accepted"
 
 
 def _instance_crontab_lines(inst):
@@ -3634,6 +3743,18 @@ def test_crowdsec(inst):
         "individual stale duplicate rows must not be listed"
     )
 
+    print("Checking the scenarios, metrics and alerts reports...")
+    out = inst.run_quiet("crowdsec", "scenarios", "-i", inst.id)
+    assert "crowdsecurity/" in out, "no scenarios listed:\n%s" % out
+    inst.run_ok("crowdsec", "metrics", "-i", inst.id)
+    inst.run_ok("crowdsec", "alerts", "-i", inst.id)
+
+    print("Reloading the engine; the bouncer must come back active...")
+    inst.run_ok("crowdsec", "reload", "-i", inst.id)
+    _wait_for_crowdsec_lapi(inst)
+    out = inst.run_quiet("crowdsec", "status", "-i", inst.id)
+    assert "canasta-caddy — active" in out, out
+
 
 def test_config_refresh_template(inst):
     """Verify 'config refresh-template' lists drift, previews, and adopts
@@ -4265,11 +4386,8 @@ def _sidecar_volume_exists(inst, volume):
 
 def test_sidecar_lifecycle(inst):
     """add (from file) -> list -> restart -> the sidecar runs and is
-    reachable from web by service name -> remove -> restart -> it is gone.
-
-    Regression guard for sidecar bugs that previously surfaced only in
-    manual e2e: the orphan container left behind after removal, and the
-    stop/restart wedge from k8s-notation resources.
+    reachable from web by service name -> remove -> restart -> it is gone,
+    with no orphan container left behind.
     """
     # Queries sidecar containers and volumes through the Docker CLI.
     require_docker()
@@ -4418,11 +4536,299 @@ def test_sidecar_migrate(inst):
 
 # --- Test runner ---
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from k8s_tests import K8S_TESTS  # noqa: E402
+def _page(http_port, host, path):
+    """GET path from the edge as host. Returns (status, body); status is 0
+    when nothing answered."""
+    req = urllib.request.Request("http://127.0.0.1:%s%s" % (http_port, path))
+    req.add_header("Host", "%s:%s" % (host, http_port))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        return 0, str(e)
+
+
+def _assert_serves(http_port, host, wiki_id):
+    """The edge sends host to the wiki wiki_id, served under host. Read from
+    ResourceLoader's mediawiki.base module, which carries the wiki's
+    identity and is served even by a private wiki."""
+    status, body = _page(http_port, host,
+                         "/w/load.php?modules=mediawiki.base&only=scripts")
+    assert status == 200, (
+        "%s did not answer (HTTP %s):\n%s" % (host, status, body[:500]))
+    body = body.replace("\\/", "/")
+    server = re.search(r'"wgServer":"([^"]*)"', body)
+    wiki = re.search(r'"wgWikiID":"([^"]*)"', body)
+    assert server and wiki, "no wgServer or wgWikiID in mediawiki.base"
+    assert server.group(1).endswith("//%s:%s" % (host, http_port)), (
+        "%s is served as %s" % (host, server.group(1)))
+    assert wiki.group(1).startswith(wiki_id), (
+        "%s is served by wiki %s, not %s" % (host, wiki.group(1), wiki_id))
+
+
+_OPENSEARCH = "canasta-opensearch"
+_OPENSEARCH_CONF = "/usr/share/opensearch/config/canasta"
+_OPENSEARCH_CA = _OPENSEARCH_CONF + "/ca.pem"
+
+
+def _opensearch_admin(path):
+    """GET path from the host's OpenSearch with Canasta's admin certificate."""
+    result = subprocess.run(
+        [container_runtime(), "exec", _OPENSEARCH, "curl", "-s",
+         "--cacert", _OPENSEARCH_CA,
+         "--cert", _OPENSEARCH_CONF + "/admin.pem",
+         "--key", _OPENSEARCH_CONF + "/admin.key",
+         "https://localhost:9200" + path],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, (
+        "curl in %s failed: %s" % (_OPENSEARCH, result.stderr))
+    return result.stdout
+
+
+def _opensearch_as(inst, method, path):
+    """HTTP status of a request to the host's OpenSearch as inst's own
+    user. The credentials go to curl on stdin, never on a command line."""
+    env = read_env(inst.env_path())
+    config = 'user = "%s:%s"\n' % (env["CANASTA_OPENSEARCH_TOKEN"],
+                                   env["CANASTA_OPENSEARCH_PASSWORD"])
+    result = subprocess.run(
+        [container_runtime(), "exec", "-i", _OPENSEARCH, "curl", "-s",
+         "-K", "-", "-o", "/dev/null", "-w", "%{http_code}",
+         "--cacert", _OPENSEARCH_CA, "-X", method,
+         "https://localhost:9200" + path],
+        input=config, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, (
+        "curl in %s failed: %s" % (_OPENSEARCH, result.stderr))
+    return int(result.stdout.strip() or 0)
+
+
+def test_multi_instance(inst):
+    """Two instances on one host, behind the shared edge and OpenSearch.
+
+    Both serve the same port under their own hostnames, and each has its
+    own OpenSearch user, with rights on its own index prefix only.
+    Stopping or deleting one leaves the other serving, and deleting one
+    removes its user and indexes from the cluster.
+    """
+    host_a, host_b = "wiki-a.example.test", "wiki-b.example.test"
+    inst_b = TestInstance("inttest-multi-instance-b", config_dir=inst.config_dir)
+    for i in (inst, inst_b):
+        with open(i.env_file, "w") as f:
+            f.write("HTTP_PORT=%s\nHTTPS_PORT=%s\nTLS_MODE=off\n"
+                    "CANASTA_ENABLE_OPENSEARCH=true\n"
+                    % (inst.http_port, inst.https_port))
+    inst_b.http_port, inst_b.https_port = inst.http_port, inst.https_port
+    port = inst.http_port
+    try:
+        print("Creating instances A and B on port %s..." % port)
+        inst.run_ok(
+            "create", "-i", inst.id, "-w", "alpha", "-n", host_a,
+            "-p", inst.work_dir, "-e", inst.env_file,
+        )
+        inst_b.run_ok(
+            "create", "-i", inst_b.id, "-w", "beta", "-n", host_b,
+            "-p", inst_b.work_dir, "-e", inst_b.env_file,
+        )
+        wait_for_wiki(port, host=host_a)
+        wait_for_wiki(port, host=host_b)
+
+        print("Verifying each hostname reaches its own instance...")
+        _assert_serves(port, host_a, "alpha")
+        _assert_serves(port, host_b, "beta")
+        for i in (inst, inst_b):
+            output = inst.run_quiet("status", "-i", i.id)
+            assert "Status:       RUNNING" in output, (
+                "%s is not RUNNING:\n%s" % (i.id, output))
+
+        print("Verifying each OpenSearch user is confined to its prefix...")
+        token_a = read_env(inst.env_path())["CANASTA_OPENSEARCH_TOKEN"]
+        token_b = read_env(inst_b.env_path())["CANASTA_OPENSEARCH_TOKEN"]
+        assert token_a and token_b and token_a != token_b, (
+            "instances need distinct OpenSearch tokens: %r, %r"
+            % (token_a, token_b))
+        for i, own, other in ((inst, token_a, token_b),
+                              (inst_b, token_b, token_a)):
+            code = _opensearch_as(i, "PUT", "/%s_probe" % own)
+            assert code == 200, (
+                "%s could not create an index under its own prefix: HTTP %d"
+                % (i.id, code))
+            for method, path in (("PUT", "/%s_intruder" % other),
+                                 ("GET", "/%s_probe/_search" % other)):
+                code = _opensearch_as(i, method, path)
+                assert code == 403, (
+                    "%s %s as %s: HTTP %d, expected 403"
+                    % (method, path, i.id, code))
+
+        print("Stopping A; B must keep serving...")
+        inst.run_ok("stop", "-i", inst.id)
+        _assert_serves(port, host_b, "beta")
+        status, _ = _page(port, host_a, "/w/index.php?title=Special:UserLogin")
+        assert status != 200, "%s still answers with A stopped" % host_a
+        code = _opensearch_as(inst_b, "GET", "/%s_probe/_search" % token_b)
+        assert code == 200, (
+            "B's OpenSearch search failed with A stopped: HTTP %d" % code)
+
+        print("Starting A again...")
+        inst.run_ok("start", "-i", inst.id)
+        wait_for_wiki(port, host=host_a)
+        _assert_serves(port, host_a, "alpha")
+        _assert_serves(port, host_b, "beta")
+
+        print("Deleting A; B must keep serving and keep its indexes...")
+        inst.run_ok("delete", "-i", inst.id, "--yes")
+        _assert_serves(port, host_b, "beta")
+        code = _opensearch_as(inst_b, "GET", "/%s_probe/_search" % token_b)
+        assert code == 200, (
+            "B's index is gone after deleting A: HTTP %d" % code)
+        indexes = _opensearch_admin("/_cat/indices?h=index").split()
+        users = _opensearch_admin("/_plugins/_security/api/internalusers")
+        assert not [x for x in indexes if x.startswith(token_a + "_")], (
+            "A's indexes survived its delete: %s" % indexes)
+        assert "%s_probe" % token_b in indexes, (
+            "B's index is missing: %s" % indexes)
+        assert '"%s"' % token_a not in users, (
+            "A's OpenSearch user survived its delete")
+        assert '"%s"' % token_b in users, "B's OpenSearch user is missing"
+    finally:
+        # A failure of the test itself is the one to report.
+        if not inst_b.cleanup() and sys.exc_info()[0] is None:
+            raise AssertionError("teardown of %s failed" % inst_b.id)
+
+
+def _registry_entry(inst):
+    with open(os.path.join(inst.config_dir, "conf.json")) as f:
+        return json.load(f)["Instances"][inst.id]
+
+
+def test_devmode(inst):
+    """devmode enable -> live code and an Xdebug image -> disable restores."""
+    print("Creating instance...")
+    inst.run_ok(
+        "create", "-i", inst.id, "-w", "main",
+        "-n", "localhost", "-p", inst.work_dir,
+        "-e", inst.env_file,
+    )
+    wait_for_wiki(inst.http_port)
+    path = inst.instance_path()
+
+    print("Enabling development mode...")
+    inst.run_ok("devmode", "enable", "-i", inst.id)
+    assert _registry_entry(inst).get("devMode") is True, _registry_entry(inst)
+    assert os.path.isfile(os.path.join(path, "mediawiki-code", "index.php")), (
+        "the MediaWiki code was not extracted into mediawiki-code/")
+    for name in ("extensions", "skins"):
+        assert os.path.islink(os.path.join(path, name)), (
+            "%s/ should point into mediawiki-code/ in dev mode" % name)
+    assert "DEV_CODE_PATH" in read_env(inst.env_path())
+    wait_for_wiki(inst.http_port)
+
+    print("Enabling it again is refused...")
+    _, rc = inst.run("devmode", "enable", "-i", inst.id)
+    assert rc != 0, "devmode enable ran on an instance already in dev mode"
+
+    print("Disabling development mode...")
+    inst.run_ok("devmode", "disable", "-i", inst.id)
+    assert not _registry_entry(inst).get("devMode"), _registry_entry(inst)
+    for name in ("extensions", "skins"):
+        target = os.path.join(path, name)
+        assert os.path.isdir(target) and not os.path.islink(target), (
+            "%s/ was not restored to a real directory" % name)
+    wait_for_wiki(inst.http_port)
+
+
+def test_gitops_resolve(inst):
+    """A pull that conflicts with a local edit stops for gitops resolve.
+
+    Another host's change arrives through a plain clone of the repo. The
+    first conflict is resolved by keeping the remote's version and
+    finishing the pull; the second is abandoned with --abort, which must
+    put the local edit back.
+    """
+    if shutil.which("git-crypt") is None:
+        raise SkipTest("git-crypt not installed")
+
+    print("Creating instance...")
+    inst.run_ok(
+        "create", "-i", inst.id, "-w", "main",
+        "-n", "localhost", "-p", inst.work_dir, "-e", inst.env_file,
+    )
+    bare_repo = os.path.join(inst.work_dir, "gitops-remote.git")
+    subprocess.run(["git", "init", "--bare", bare_repo],
+                   capture_output=True, check=True)
+    key_file = os.path.join(inst.work_dir, "gitops-test.key")
+    inst.run_ok(
+        "gitops", "init", "-i", inst.id, "-n", "testhost",
+        "--repo", bare_repo, "--key", key_file,
+    )
+
+    rel = os.path.join("config", "settings", "global", "ResolveTest.php")
+    local_file = os.path.join(inst.instance_path(), rel)
+
+    def write(path, value):
+        with open(path, "w") as f:
+            f.write("<?php\n$wgResolveTest = '%s';\n" % value)
+
+    def read(path):
+        with open(path) as f:
+            return f.read()
+
+    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+    write(local_file, "base")
+    inst.run_ok("gitops", "add", "-i", inst.id, rel)
+    inst.run_ok("gitops", "push", "-i", inst.id)
+
+    other = os.path.join(inst.work_dir, "other-host")
+    rc, _ = _git(inst.work_dir, "clone", "-q", "-b", "main", bare_repo, other)
+    assert rc == 0, "could not clone the gitops repo"
+
+    def change_remotely(value):
+        _git(other, "pull", "-q", "--rebase")
+        write(os.path.join(other, rel), value)
+        for args in (("commit", "-q", "-am", "Set %s" % value),
+                     ("push", "-q", "origin", "main")):
+            rc, _ = _git(other, *args)
+            assert rc == 0, "git %s failed in the other clone" % args[0]
+
+    def rebasing():
+        git_dir = os.path.join(inst.instance_path(), ".git")
+        return any(os.path.isdir(os.path.join(git_dir, d))
+                   for d in ("rebase-merge", "rebase-apply"))
+
+    print("Conflicting a local edit with another host's change...")
+    change_remotely("remote")
+    write(local_file, "local")
+    output, _ = inst.run("gitops", "resolve", "-i", inst.id)
+    assert rebasing(), "resolve did not stop at the conflict:\n%s" % output
+    assert "ResolveTest.php" in output, (
+        "resolve did not name the conflicting file:\n%s" % output)
+
+    print("Finishing is refused while conflict markers remain...")
+    _, rc = inst.run("gitops", "resolve", "-i", inst.id, "--continue")
+    assert rc != 0, "--continue finished with conflict markers in place"
+    assert rebasing(), "a refused --continue left the resolution"
+
+    print("Keeping the remote's version and finishing the pull...")
+    inst.run_ok("gitops", "resolve", "-i", inst.id, "--keep", "remote", rel)
+    inst.run_ok("gitops", "resolve", "-i", inst.id, "--continue")
+    assert not rebasing(), "the pull is still being resolved"
+    assert "'remote'" in read(local_file), read(local_file)
+
+    print("Abandoning a second conflict with --abort...")
+    change_remotely("remote2")
+    write(local_file, "local2")
+    inst.run("gitops", "resolve", "-i", inst.id)
+    assert rebasing(), "resolve did not stop at the second conflict"
+    inst.run_ok("gitops", "resolve", "-i", inst.id, "--abort")
+    assert not rebasing(), "--abort left the pull being resolved"
+    assert "'local2'" in read(local_file), (
+        "--abort did not put the local edit back:\n%s" % read(local_file))
+
 
 ALL_TESTS = {
-    **K8S_TESTS,
     "lifecycle": test_lifecycle,
     "podman-socket-runtime": test_podman_socket_runtime,
     "import": test_import_export,
@@ -4477,6 +4883,9 @@ ALL_TESTS = {
     "crowdsec": test_crowdsec,
     "sidecar-lifecycle": test_sidecar_lifecycle,
     "sidecar-migrate": test_sidecar_migrate,
+    "multi-instance": test_multi_instance,
+    "devmode": test_devmode,
+    "gitops-resolve": test_gitops_resolve,
 }
 
 

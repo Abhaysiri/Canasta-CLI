@@ -2,7 +2,7 @@
 
 The failed run already pointed .env at the new image, so the re-run pulls
 nothing new. The restart and the steps after it are taken from the real
-roles/upgrade/tasks/main.yml and run on localhost with the orchestrator's
+roles/upgrade/tasks/main.yml and run on localhost with the compose role's
 stop/start stubbed: the first run's start fails, the second's succeeds with
 no image change, and the second must restart the instance and report it
 upgraded rather than up to date.
@@ -35,7 +35,7 @@ def _mark(name):
 
 def _harness(tmp_path):
     root = tmp_path / "root"
-    orch = root / "roles" / "orchestrator" / "tasks"
+    orch = root / "roles" / "compose" / "tasks"
     _write(str(orch / "stop.yml"), [{"name": "Stub stop", **_mark("stopped")}])
     _write(str(orch / "start.yml"), [
         {"name": "Stub start failure", "ansible.builtin.fail": {
@@ -79,7 +79,6 @@ def _harness(tmp_path):
             "canasta_root": str(root),
             "instance_path": str(inst),
             "instance_id": "first",
-            "instance_is_k8s": False,
         },
         "tasks": [{
             "name": "Upgrade the instance",
@@ -88,7 +87,6 @@ def _harness(tmp_path):
                 "_images_updated": "{{ lookup('env', 'IMAGES_UPDATED') == '1' }}",
                 "_upgrade_rebuilt_image_changed": False,
                 "_was_running": True,
-                "_upgrade_stage_only": False,
                 "_upgrade_build_failed_services": [],
             }}],
     }])

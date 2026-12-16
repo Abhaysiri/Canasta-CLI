@@ -39,11 +39,13 @@ jobs:
 
       - name: Install dependencies
         run: |
-          # age-keygen: the SOPS key tests skip without it.
-          sudo apt-get update && sudo apt-get install -y age
           python -m venv .venv
           .venv/bin/pip install -r requirements.txt
           .venv/bin/pip install pytest-cov
+
+      # The gitops tests that lock and unlock a repository skip without it.
+      - name: Install git-crypt
+        run: sudo apt-get update && sudo apt-get install -y git-crypt
 
       # Coverage reports and the threshold are computed once, over all
       # shards, in the Unit Tests job below.
@@ -60,6 +62,8 @@ jobs:
             --cov=scripts \
             --cov=direct_commands \
             --cov=canasta \
+            --cov=canasta_docker_mode \
+            --cov=canasta_self_update \
             --cov-report=
 
       - name: Upload coverage data
@@ -190,44 +194,6 @@ jobs:
           echo "$OUTPUT" | grep -q "create"
           echo "$OUTPUT" | grep -q "backup"
 
-  helm-lint:
-    name: Helm Chart Lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: v3.20.1
-
-      - name: Lint chart with localhost domain
-        run: >-
-          helm lint roles/orchestrator/files/helm/canasta/
-          --set instance.id=test
-          --set 'domains[0]=localhost'
-
-      - name: Lint chart with real domain
-        run: >-
-          helm lint roles/orchestrator/files/helm/canasta/
-          --set instance.id=test
-          --set 'domains[0]=example.com'
-
-      - name: Template renders without errors (localhost)
-        run: >-
-          helm template test roles/orchestrator/files/helm/canasta/
-          --set instance.id=test
-          --set 'domains[0]=localhost'
-          > /dev/null
-
-      - name: Template renders without errors (multi-domain)
-        run: >-
-          helm template test roles/orchestrator/files/helm/canasta/
-          --set instance.id=test
-          --set 'domains[0]=example.com'
-          --set 'domains[1]=docs.example.com'
-          > /dev/null
-
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -241,8 +207,6 @@ jobs:
 
       - name: Install dependencies
         run: |
-          # age-keygen: the SOPS key tests skip without it.
-          sudo apt-get update && sudo apt-get install -y age
           python -m venv .venv
           .venv/bin/pip install -r requirements.txt
           .venv/bin/pip install yamllint
@@ -255,12 +219,12 @@ jobs:
         run: make lint
 
       - name: Shell lint
-        uses: docker://koalaman/shellcheck:stable
+        uses: docker://koalaman/shellcheck:v0.11.0
         with:
           args: --severity=info canasta-docker canasta-native get-canasta.sh
 
       - name: Workflow lint
-        uses: docker://rhysd/actionlint:latest
+        uses: docker://rhysd/actionlint:1.7.12
         with:
           args: -color=false
 

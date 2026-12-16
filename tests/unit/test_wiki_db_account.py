@@ -19,14 +19,11 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers  # noqa: E402
 
-from _orchestrator import TEMPLAR_VARS
-
-SCRIPT = os.path.join(REPO_ROOT, "roles", "orchestrator", "files", "helm",
-                      "canasta", "files", "ensure_wiki_db_account.sh")
-TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
-COMPOSE = os.path.join(REPO_ROOT, "roles", "orchestrator", "files",
+SCRIPT = os.path.join(REPO_ROOT, "roles", "compose", "files", "scripts",
+                      "ensure_wiki_db_account.sh")
+TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
+COMPOSE = os.path.join(REPO_ROOT, "roles", "compose", "files",
                        "compose", "docker-compose.yml")
 
 FAKE_MARIADB = r"""#!/bin/sh
@@ -168,9 +165,7 @@ class TestWiring:
             return yaml.safe_load(f)
 
     def _compose_start(self):
-        play = next(t for t in self._tasks("start.yml")
-                    if "Docker Compose" in str(t.get("name", "")))
-        return play["block"]
+        return self._tasks("start.yml")
 
     def test_start_ensures_before_web_starts(self):
         # web runs update.php for every wiki as soon as it boots, so the
@@ -200,20 +195,19 @@ class TestWiring:
         assert "--protocol=tcp -h 127.0.0.1" in (
             ping["ansible.builtin.command"]["cmd"])
 
-    @pytest.mark.parametrize("env, orch, needed", [
-        ({"WIKI_DB_USER": "mediawiki"}, "compose", True),
-        ({"WIKI_DB_USER": "root"}, "compose", False),
-        ({}, "compose", False),
-        ({"WIKI_DB_USER": "mediawiki_site", **EXTERNAL}, "compose", True),
-        ({"WIKI_DB_USER": "op", **EXTERNAL}, "compose", False),
+    @pytest.mark.parametrize("env, needed", [
+        ({"WIKI_DB_USER": "mediawiki"}, True),
+        ({"WIKI_DB_USER": "root"}, False),
+        ({}, False),
+        ({"WIKI_DB_USER": "mediawiki_site", **EXTERNAL}, True),
+        ({"WIKI_DB_USER": "op", **EXTERNAL}, False),
     ])
     def test_skipped_for_the_administrator_account(
-            self, env, orch, needed):
+            self, env, needed):
         templar = Templar(loader=DataLoader(), variables={
-            "_ensure_env": {"variables": env},
-            "instance_orchestrator": orch, **TEMPLAR_VARS})
+            "_ensure_env": {"variables": env}})
         assert templar.template(trust_as_template(_ensure_needed_expr())) is needed, (
-            env, orch)
+            env)
 
     def test_web_gets_the_wiki_account_and_db_can_set_it(self):
         with open(COMPOSE) as f:
@@ -232,19 +226,5 @@ class TestWiring:
     ])
     def test_create_defaults_to_the_mediawiki_account(self, given, orch, expected):
         templar = Templar(loader=DataLoader(), variables={
-            "wikidbuser": given, "orchestrator": orch, **TEMPLAR_VARS})
+            "wikidbuser": given, "orchestrator": orch})
         assert templar.template(trust_as_template(_wiki_db_user_expr())) == expected
-
-
-class TestFastPath:
-    @pytest.mark.parametrize("env, uses", [
-        ({"WIKI_DB_USER": "mediawiki"}, True),
-        ({"WIKI_DB_USER": "root"}, False),
-        ({}, False),
-        ({"WIKI_DB_USER": "op", "MYSQL_USER": "op",
-          "USE_EXTERNAL_DB": "true"}, False),
-        ({"WIKI_DB_USER": "mediawiki_site", "MYSQL_USER": "op",
-          "USE_EXTERNAL_DB": "true"}, True),
-    ])
-    def test_start_hands_an_own_account_to_ansible(self, env, uses):
-        assert _helpers._uses_wiki_db_account(env) is uses

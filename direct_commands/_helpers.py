@@ -12,15 +12,16 @@ import shlex
 import ssl
 import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 
 import canasta_atomic_write
 import canasta_caddyfile
+import canasta_compose_profiles
 import canasta_config
 import canasta_edge_render
 import canasta_env_keys
+import canasta_env_lines
 import canasta_env_quote
 import canasta_web_cause
 import yaml
@@ -71,13 +72,56 @@ def run_direct_command(command_name, args):
 # ---------------------------------------------------------------------------
 
 def _get_config_dir():
-    from canasta import get_config_dir
-    return get_config_dir()
+    return canasta_config.get_config_dir()
 
 
 def _get_script_dir():
-    from canasta import SCRIPT_DIR
-    return SCRIPT_DIR
+    """The CLI checkout: the directory canasta.py is in."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resolve_instance(instance_id=None, required=True):
+    """Resolve an instance from the registry by ID or working directory.
+
+    Returns a dict with id, path, orchestrator keys, or exits on error.
+
+    With required=False, a failed lookup returns None instead of
+    reporting and exiting. Best-effort callers must use it: the error
+    text is printed before the exit, so catching SystemExit suppresses
+    the exit but still leaves a spurious "Error:" line on stderr for a
+    command that neither needs nor uses an instance.
+    """
+    def _unresolved(message):
+        if not required:
+            return None
+        print(message, file=sys.stderr)
+        sys.exit(1)
+
+    config_dir = canasta_config.get_config_dir()
+    conf_file = canasta_config.config_path(config_dir)
+    if not os.path.isfile(conf_file):
+        return _unresolved("Error: no registry found at %s" % conf_file)
+    instances = canasta_config.read_config(config_dir).get("Instances", {})
+
+    if instance_id:
+        if instance_id not in instances:
+            return _unresolved(
+                "Error: instance '%s' not found in registry" % instance_id
+            )
+        inst = instances[instance_id]
+        inst["id"] = instance_id
+        return inst
+
+    # Walk up from cwd to find a matching instance path. Honor
+    # CANASTA_HOST_PWD (the dockerized CLI passes the host's working
+    # directory there) before falling back to the process cwd.
+    search = os.environ.get("CANASTA_HOST_PWD") or os.getcwd()
+    iid, inst = canasta_config.find_by_path(instances, search)
+    if iid is not None:
+        inst["id"] = iid
+        return inst
+
+    return _unresolved("Error: no instance found for current directory")
 
 
 def _install_repair_commands(install_dir, group_shared, user="$(id -un)"):
@@ -112,7 +156,6 @@ def _resolve_instance(args):
     `docker compose` subprocess inherits it. Remote SSH-wrapped docker
     calls pick up the same value via _ssh_run's prefix logic.
     """
-    from canasta import resolve_instance
     instance_id = getattr(args, "id", None)
     inst = resolve_instance(instance_id)
     docker_host = inst.get("dockerHost")
@@ -129,7 +172,7 @@ def _resolve_instance_by_cwd(args):
     directory there) before os.getcwd(), and walks up parent directories so
     the instance is detected from any subdirectory — not just its top level.
     Returns (None, None) on no match so callers can emit their own error
-    message, unlike canasta.resolve_instance() which exits. Shared by
+    message, unlike resolve_instance() which exits. Shared by
     `status`, `doctor`, and `version` so they detect instances identically.
 
     Side effect: like _resolve_instance, exports the resolved instance's
@@ -149,16 +192,8 @@ def _resolve_instance_by_cwd(args):
     instances = _read_registry(conf_path)
     if inst_id:
         return _resolved(inst_id, instances.get(inst_id))
-    search = os.path.abspath(os.environ.get("CANASTA_HOST_PWD") or os.getcwd())
-    while True:
-        for iid, inst in instances.items():
-            if os.path.abspath(inst.get("path", "")) == search:
-                return _resolved(iid, inst)
-        parent = os.path.dirname(search)
-        if parent == search:
-            break
-        search = parent
-    return (None, None)
+    return _resolved(*canasta_config.find_by_path(
+        instances, os.environ.get("CANASTA_HOST_PWD") or os.getcwd()))
 
 
 def _read_instance_file(path, host, relpath):
@@ -181,7 +216,7 @@ def _read_env_content(path, host):
 
 
 def _read_secret_key_names(path, host):
-    """Names of the keys set with `config set --secret` on Compose."""
+    """Names of the keys set with `config set --secret`."""
     return set(_read_instance_file(
         path, host, os.path.join("config", "secret-keys")).split())
 
@@ -215,79 +250,10 @@ def _instance_has_sidecars(inst):
     return bool(data.get("sidecars"))
 
 
-def _lint_env_content(content):
-    """True if .env uses CRLF line endings, which reach `docker --env-file`
-    literally. Mirrors canasta_env.lint_env_file() in the Ansible module."""
-    return "\r" in content
-
-
-def _parse_env_entries(content):
-    """Parse .env content into ordered (key, value, is_comment) tuples.
-
-    Values are unquoted the way Compose reads them. Mirrors
-    canasta_env.parse_env_file() in the Ansible module.
-    """
-    entries = []
-    for line in content.split("\n"):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            entries.append((None, line, True))
-            continue
-        parts = stripped.split("=", 1)
-        if len(parts) == 2:
-            key = parts[0].strip()
-            entries.append(
-                (key, canasta_env_quote.unquote_value(parts[1]), False))
-        else:
-            entries.append((None, line, True))
-    return entries
-
-
-def _env_key_of(line):
-    """Key defined by a raw .env line, or None for comments, blanks, and
-    malformed lines. Tolerates a trailing CR. Mirrors canasta_env._key_of()."""
-    stripped = line.rstrip("\r").strip()
-    if not stripped or stripped.startswith("#"):
-        return None
-    parts = stripped.split("=", 1)
-    if len(parts) != 2:
-        return None
-    return parts[0].strip()
-
-
-def _set_env_lines(lines, key, value):
-    """Rewrite the first line defining `key` as 'key=value', the value
-    quoted only if Compose would otherwise change it, dropping later
-    duplicates and appending if absent. Untouched lines are kept verbatim so
-    their quoting (and any inline '#') survives. Mirrors
-    canasta_env.set_line(), including its ValueErrors."""
-    if "\n" in value or "\r" in value:
-        raise ValueError(
-            "The value of %s contains a line break; .env values must be "
-            "a single line." % key)
-    try:
-        value = canasta_env_quote.quote_value(value)
-    except ValueError as e:
-        raise ValueError("The value of %s cannot be stored in .env: %s."
-                         % (key, e))
-    found = False
-    new_lines = []
-    for line in lines:
-        if _env_key_of(line) == key:
-            if not found:
-                new_lines.append("%s=%s" % (key, value))
-                found = True
-            # Drop duplicate definitions of the same key.
-        else:
-            new_lines.append(line)
-    if not found:
-        # A trailing "" is the file's final newline; the new line goes
-        # before it.
-        at = len(new_lines)
-        if at and new_lines[-1] == "":
-            at -= 1
-        new_lines.insert(at, "%s=%s" % (key, value))
-    return new_lines
+_lint_env_content = canasta_env_lines.lint_env_file
+_parse_env_entries = canasta_env_lines.parse_env_file
+_env_key_of = canasta_env_lines._key_of
+_set_env_lines = canasta_env_lines.set_line
 
 
 def _write_env_content(path, host, content):
@@ -354,7 +320,8 @@ def _compose_file_args(path, host, devmode=False, include_sidecars=False):
 
     docker-compose.web-env.yml is layered whenever present: every change
     to its key list re-renders or removes it, and so is
-    docker-compose.edge.yml, which the edge sync writes or removes.
+    docker-compose.edge.yml, which the edge sync writes or removes, and
+    docker-compose.opensearch.yml, which the OpenSearch sync does.
     """
     def _exists(name):
         full = os.path.join(path, name)
@@ -370,6 +337,8 @@ def _compose_file_args(path, host, devmode=False, include_sidecars=False):
         files.append("docker-compose.web-env.yml")
     if _exists("docker-compose.edge.yml"):
         files.append("docker-compose.edge.yml")
+    if _exists("docker-compose.opensearch.yml"):
+        files.append("docker-compose.opensearch.yml")
     if _exists("docker-compose.override.yml"):
         files.append("docker-compose.override.yml")
     if devmode:
@@ -441,68 +410,6 @@ def _run_compose(inst_id, inst, action_args, include_sidecars=False,
     return _retry_on_ssh_reset(_attempt)
 
 
-def _missing_db_password(inst, env=None):
-    """True when .env has no usable MYSQL_PASSWORD.
-
-    Healing needs to know whether a database volume already exists before
-    deciding whether generating a replacement is safe. That check lives
-    in the Ansible path (orchestrator/tasks/heal_mysql_password.yml)
-    rather than being duplicated here, so this only has to detect the
-    condition.
-
-    Pass ``env`` when the caller has already read .env, to avoid a second
-    read; omit it to read here.
-    """
-    if env is None:
-        env = _read_env_file(
-            inst.get("path", ""), inst.get("host") or "localhost")
-    if not env:
-        # Unreadable or absent .env is a different problem, and treating
-        # it as this one would swallow the compose failure the caller is
-        # about to report. A real instance's .env has many keys.
-        return False
-    return not (env.get("MYSQL_PASSWORD") or "").strip()
-
-
-_BUNDLED_DB_DEFAULTS = tuple(
-    (d["key"], d["value"])
-    for d in _load_vars("mysql_defaults.yml")["canasta_bundled_db_defaults"]
-)
-
-
-def _wiki_db_account_updates(env):
-    """The WIKI_DB_USER / WIKI_DB_PASSWORD settings .env needs.
-
-    MediaWiki's account defaults to the administrator account (MYSQL_USER,
-    root on the bundled database). While it is that account, its password
-    is MYSQL_PASSWORD, copied every time so a rotated root password or a
-    restored .env never leaves MediaWiki a stale copy.
-    CANASTA_DB_ROOT_ACCOUNT=true keeps (or puts) MediaWiki on the
-    administrator account.
-    """
-    admin = (env.get("MYSQL_USER") or "").strip() or "root"
-    wiki_user = (env.get("WIKI_DB_USER") or "").strip()
-    keep_admin = (env.get("CANASTA_DB_ROOT_ACCOUNT") or "").strip().lower() == "true"
-    updates = []
-    if not wiki_user or (keep_admin and wiki_user != admin):
-        wiki_user = admin
-        updates.append(("WIKI_DB_USER", admin))
-    admin_password = env.get("MYSQL_PASSWORD") or ""
-    if (wiki_user == admin and admin_password
-            and env.get("WIKI_DB_PASSWORD") != admin_password):
-        updates.append(("WIKI_DB_PASSWORD", admin_password))
-    return updates
-
-
-def _uses_wiki_db_account(env):
-    """True when MediaWiki has its own database account, not the
-    administrator's (root, or MYSQL_USER on an external database)."""
-    if not env:
-        return False
-    admin = (env.get("MYSQL_USER") or "").strip() or "root"
-    return (env.get("WIKI_DB_USER") or "").strip() not in ("", "root", admin)
-
-
 # The .env keys that decide whether MediaWiki still waits to move off the
 # database administrator account.
 _DB_ACCOUNT_KEYS = ("USE_EXTERNAL_DB", "MYSQL_USER", "WIKI_DB_USER",
@@ -521,56 +428,22 @@ def _parse_db_account_env(text):
             if not c and k in _DB_ACCOUNT_KEYS}
 
 
-def _wiki_db_move_pending(env, k8s):
+def _wiki_db_move_pending(env):
     """True when `canasta upgrade` would still move MediaWiki off the
     database administrator account. Mirrors
     roles/upgrade/tasks/check_wiki_db_account.yml."""
     if not env:
         return False
     external = (env.get("USE_EXTERNAL_DB") or "").strip().lower() == "true"
-    if external and k8s:
-        return False
     if (env.get("CANASTA_DB_ROOT_ACCOUNT") or "").strip().lower() == "true":
         return False
     admin = ((env.get("MYSQL_USER") or "").strip() or "root") if external else "root"
     return ((env.get("WIKI_DB_USER") or "").strip() or admin) == admin
 
 
-def _backfill_db_defaults(inst):
-    """Add the bundled-DB MYSQL_* defaults missing from .env, and the
-    WIKI_DB_ account keys every instance needs.
-
-    podman-compose passes ${MYSQL_HOST:-db} through literally instead of
-    expanding it, so an instance whose .env predates create pinning these
-    keys hangs waiting for a host named "${MYSQL_HOST:-db}". Only absent or
-    empty MYSQL_* keys are set, and an external-DB instance keeps its own.
-    """
-    host = inst.get("host") or "localhost"
-    path = inst.get("path", "")
-    content = _read_env_content(path, host)
-    if not content:
-        return
-    env = {k: v for k, v, c in _parse_env_entries(content) if not c and k}
-    missing = []
-    if (env.get("USE_EXTERNAL_DB") or "").strip().lower() != "true":
-        missing = [(k, v) for k, v in _BUNDLED_DB_DEFAULTS
-                   if not (env.get(k) or "").strip()]
-    missing += _wiki_db_account_updates(env)
-    if not missing:
-        return
-    lines = content.rstrip("\n").split("\n")
-    for key, value in missing:
-        lines = _set_env_lines(lines, key, value)
-    _write_env_content(path, host, "\n".join(lines) + "\n")
-
-
 _COMPOSE_PROFILES_VARS = _load_vars("compose_profiles.yml")
 
-# (profile_name, flag_name, default_when_flag_unset)
-_MANAGED_PROFILES = [
-    (p["profile"], p["flag"], p["default"])
-    for p in _COMPOSE_PROFILES_VARS["canasta_managed_profiles"]
-]
+_MANAGED_PROFILES = _COMPOSE_PROFILES_VARS["canasta_managed_profiles"]
 
 # Service names declared under each managed profile, used to tear down
 # containers left running when a feature flag is turned off.
@@ -581,36 +454,13 @@ _MANAGED_PROFILE_SERVICES = {
 
 _CADDY_PLUGIN_IMAGE = _load_vars("images.yml")["canasta_caddy_plugin_image"]
 
-# Trusted-proxy modes that need the cdn_ranges plugin (and so the plugin
-# image). An explicit CIDR list uses Caddy's built-in 'static' source and
-# runs on stock Caddy. Mirrors rewrite_caddy.yml / sync_compose_profiles.yml.
-_CADDY_PLUGIN_TRUSTED_PROXY_MODES = ("cloudflare", "imperva")
-
-# Profile names sync derives from the env (feature flags + DB mode). internal-db
-# is included (it is derived too) but is intentionally absent from
-# _MANAGED_PROFILE_SERVICES, so the teardown never removes the db container.
-_MANAGED_PROFILE_NAMES = (
-    {p for p, _flag, _default in _MANAGED_PROFILES} | {"internal-db"}
-)
-
 
 def _reconcile_compose_profiles(env, current):
-    """The COMPOSE_PROFILES that sync derives for `env`: unmanaged profiles in
-    `current` preserved, managed feature profiles whose CANASTA_ENABLE_* flag is
-    true, and internal-db unless an external DB is configured. Shared by
-    _sync_compose_profiles and the doctor consistency check so the checker can
-    never disagree with the syncer."""
-    desired = [p for p in current if p not in _MANAGED_PROFILE_NAMES]
-    for profile, flag, default in _MANAGED_PROFILES:
-        # `or default` rather than dict.get's default: a key present with
-        # an empty value is this host storing no opinion, not "off".
-        # CANASTA_ENABLE_VARNISH= otherwise read as false and dropped
-        # varnish from COMPOSE_PROFILES while its container kept running.
-        if (env.get(flag) or default).strip().lower() == "true":
-            desired.append(profile)
-    if (env.get("USE_EXTERNAL_DB") or "false").strip().lower() != "true":
-        desired.append("internal-db")
-    return desired
+    """The COMPOSE_PROFILES sync derives for `env`. Shared by
+    _sync_compose_profiles and the doctor consistency check so the checker
+    can never disagree with the syncer."""
+    return canasta_compose_profiles.desired_profiles(
+        env, current, _MANAGED_PROFILES)
 
 
 def _caddy_publish(env):
@@ -622,13 +472,13 @@ def _caddy_publish(env):
 
 
 def _sync_compose_profiles(inst):
-    """Align COMPOSE_PROFILES (and the CrowdSec Caddy image) in .env with
-    the CANASTA_ENABLE_* feature flags.
+    """Align COMPOSE_PROFILES and CANASTA_CADDY_IMAGE in .env with the
+    CANASTA_ENABLE_* feature flags.
 
     Called before 'docker compose up' so hand-edited .env files, gitops
     pulls, or any other drift between the managed flags and
     COMPOSE_PROFILES gets reconciled before compose is invoked. Mirrors
-    roles/orchestrator/tasks/sync_compose_profiles.yml — canasta config
+    roles/compose/tasks/sync_compose_profiles.yml — canasta config
     set has its own copy that fires on the relevant keys.
 
     Returns the parsed .env (empty when there is none) so a caller that
@@ -644,7 +494,6 @@ def _sync_compose_profiles(inst):
     entries = _parse_env_entries(content)
     env = canasta_env_keys.modernize_values(
         {k: v for k, v, c in entries if not c and k})
-    managed_names = _MANAGED_PROFILE_NAMES  # for the teardown below
 
     current_raw = env.get("COMPOSE_PROFILES", "")
     current = [p.strip() for p in current_raw.split(",") if p.strip()]
@@ -652,25 +501,10 @@ def _sync_compose_profiles(inst):
 
     profiles_changed = sorted(desired) != sorted(current)
 
-    # Point the caddy service at the plugin image when a plugin feature is
-    # on — CrowdSec, or a provider trusted-proxy mode (cloudflare/imperva).
-    # CANASTA_CADDY_IMAGE is managed only when empty or already the managed
-    # value; a custom override the operator set is left alone.
-    crowdsec_on = (
-        (env.get("CANASTA_ENABLE_CROWDSEC") or "false").strip().lower() == "true"
-    )
-    tp_mode = env.get("TRUSTED_PROXIES", "").strip().lower()
-    plugin_needed = crowdsec_on or tp_mode in _CADDY_PLUGIN_TRUSTED_PROXY_MODES
     current_caddy_image = env.get("CANASTA_CADDY_IMAGE", "")
-    desired_caddy_image = _CADDY_PLUGIN_IMAGE if plugin_needed else ""
-    # Managed when empty or ANY tag of the managed repo, so an instance on an
-    # older managed tag is recognized as managed and bumped rather than
-    # stranded. Mirror sync_compose_profiles.yml.
-    _managed_caddy_prefix = _CADDY_PLUGIN_IMAGE.rsplit(":", 1)[0] + ":"
-    image_managed = current_caddy_image == "" or current_caddy_image.startswith(
-        _managed_caddy_prefix
-    )
-    image_changed = image_managed and current_caddy_image != desired_caddy_image
+    desired_caddy_image = canasta_compose_profiles.desired_caddy_image(
+        env, _CADDY_PLUGIN_IMAGE)
+    image_changed = current_caddy_image != desired_caddy_image
 
     publish_changes = {
         key: value for key, value in _caddy_publish(env).items()
@@ -702,14 +536,13 @@ def _sync_compose_profiles(inst):
     # the teardown in sync_compose_profiles.yml.
     if profiles_changed:
         removed = [
-            p for p in current if p in managed_names and p not in desired
+            p for p in current if p in _MANAGED_PROFILE_SERVICES
+            and p not in desired
         ]
-        # internal-db is in managed_names but not in _MANAGED_PROFILE_SERVICES:
-        # switching to an external DB drops it from the profile set, but the
-        # database container is intentionally never torn down here.
+        # internal-db has no entry in _MANAGED_PROFILE_SERVICES, so switching
+        # to an external DB never tears down the database container.
         stale_services = [
-            svc for p in removed if p in _MANAGED_PROFILE_SERVICES
-            for svc in _MANAGED_PROFILE_SERVICES[p]
+            svc for p in removed for svc in _MANAGED_PROFILE_SERVICES[p]
         ]
         if stale_services:
             profile_flags = []
@@ -724,33 +557,6 @@ def _sync_compose_profiles(inst):
                 )
 
     return env
-
-
-_CROWDSEC_BIND_FILES = ("acquis.yaml", "whitelists.yaml")
-
-
-def _crowdsec_setup_pending(inst, env):
-    """True when CrowdSec is enabled and the Ansible start still has
-    CrowdSec setup to do: no bouncer key is stored, or a file the crowdsec
-    container bind-mounts is not a regular file yet (Docker would create a
-    directory in its place). Mirrors the conditions under which
-    ensure_crowdsec_config.yml and crowdsec_autoenroll.yml change anything.
-    """
-    if not env:
-        return False
-    if (env.get("CANASTA_ENABLE_CROWDSEC") or "false").strip().lower() != "true":
-        return False
-    if not (env.get("CROWDSEC_BOUNCER_API_KEY") or "").strip():
-        return True
-    path = inst.get("path", "")
-    host = inst.get("host") or "localhost"
-    files = [os.path.join(path, "config", "crowdsec", f)
-             for f in _CROWDSEC_BIND_FILES]
-    if _is_localhost(host):
-        return not all(os.path.isfile(f) for f in files)
-    rc, _ = _ssh_run(
-        host, " && ".join("test -f %s" % _shell_quote(f) for f in files))
-    return rc != 0
 
 
 def _remove_podman_service_containers(inst, services):
@@ -773,52 +579,6 @@ def _remove_podman_service_containers(inst, services):
             ids += [i for i in out.split() if i not in ids]
     if ids:
         _runtime_capture(inst, [runtime, "rm", "-f"] + ids, timeout=120)
-
-
-def _dump_compose_failure(inst, include_sidecars=False):
-    """Print compose ps + logs to stderr after a failed 'up'.
-
-    Matches the diagnostic block in roles/orchestrator/tasks/start.yml:
-    the caller usually rolls back (compose down) on failure, which wipes
-    the containers — so capturing ps/logs here, right after the failed
-    'up' and before the rollback, is the only reliable way to see why a
-    container was unhealthy.
-    """
-    host = inst.get("host") or "localhost"
-    path = inst.get("path", "")
-    devmode = inst.get("devMode", False)
-    file_args = _compose_file_args(path, host, devmode, include_sidecars)
-    compose_cmd = _resolve_compose_cmd(inst)
-    compose_label = " ".join(compose_cmd)
-
-    steps = [
-        (["ps", "-a"], "%s ps -a" % compose_label),
-        (["logs", "--tail=200", "--no-color"], "%s logs (last 200)" % compose_label),
-    ]
-    for action, label in steps:
-        if _is_localhost(host):
-            try:
-                result = subprocess.run(
-                    compose_cmd + file_args + action,
-                    cwd=path, capture_output=True, text=True, timeout=30,
-                )
-                output = result.stdout or result.stderr
-            except (subprocess.TimeoutExpired, OSError) as e:
-                output = "(failed to capture: %s)" % e
-        else:
-            action_str = " ".join(action)
-            file_str = " ".join(file_args)
-            compose_str = " ".join(compose_cmd)
-            _rc, output = _ssh_run(
-                host,
-                "cd %s && %s %s %s" % (
-                    _shell_quote(path), compose_str, file_str, action_str,
-                ),
-            )
-        print("--- %s ---" % label, file=sys.stderr)
-        print(output.strip() if output else "(empty)", file=sys.stderr)
-
-    _dump_db_error_log(inst)
 
 
 def _web_logs(inst, tail):
@@ -844,61 +604,8 @@ def _web_logs(inst, tail):
     return output
 
 
-def _dump_web_logs(inst, tail=60, output=None):
-    """Print the last `tail` lines of web's own logs, fetching them unless
-    `output` already holds them. Composer failing is the other common cause."""
-    if output is None:
-        if not inst.get("path", ""):
-            return
-        output = _web_logs(inst, tail)
-    lines = (output or "").strip().splitlines()[-tail:]
-    print("--- web logs (last %d) ---" % tail, file=sys.stderr)
-    print("\n".join(lines) if lines else "(empty)", file=sys.stderr)
-
-
-def _dump_db_error_log(inst):
-    """Print the tail of MariaDB's error log after a failed start.
-
-    Mirrors roles/orchestrator/tasks/_capture_db_error_log.yml. The db service
-    tees its log to stdout, but a container restarting every couple of seconds
-    may hold nothing useful there by the time this runs, and an instance
-    started before that change has none there at all. The volume-backed copy
-    outlives both.
-    """
-    path = inst.get("path", "")
-    if not path:
-        return
-    runtime = _resolve_inspect_cmd(inst)
-    volume = "%s_mysql-logs" % _compose_project(path)
-
-    # `run -v` auto-creates a missing named volume, so an external-database
-    # instance would collect a stray empty one on every failed start.
-    rc, _out = _runtime_capture(inst, [runtime, "volume", "inspect", volume])
-    if rc != 0:
-        return
-
-    rc, output = _runtime_capture(inst, [
-        runtime, "run", "--rm", "-v", "%s:/l:ro" % volume,
-        "docker.io/library/mariadb:11.4", "tail", "-n", "100", "/l/error.log",
-    ], timeout=60)
-    if rc != 0 or not (output or "").strip():
-        return
-    print("--- database error log (last 100) ---", file=sys.stderr)
-    print(output.strip(), file=sys.stderr)
-
-
-# Readiness gate after `up -d`. Mirrors roles/orchestrator/tasks/start.yml:
-# 60 x 10s = 10 min, comfortably above the canasta-base healthcheck's 5 min
-# --start-period plus a slow first-time composer install. The Podman fallback
-# probe's 30 x 10s matches the --start-period alone.
-_WEB_HEALTH_RETRIES = 60
-_WEB_HEALTH_DELAY = 10
-_WEB_PROBE_RETRIES = 30
-_WEB_PROBE_DELAY = 10
-# How much of web's log to search for a startup error, and how much of it to
-# show once one is found.
+# How much of web's log to search for a startup error.
 _WEB_CAUSE_SCAN_LINES = 200
-_WEB_CAUSE_DUMP_LINES = 20
 
 
 def _runtime_capture(inst, argv, timeout=30):
@@ -954,22 +661,6 @@ def _web_container_id(inst):
     return out.strip().split("\n")[0].strip()
 
 
-def _web_health_status(inst, cid):
-    """The web container's health status, or "" when it reports none.
-
-    Runtimes disagree on what "no health data" looks like: Podman 4.9.3
-    reports a non-nil .State.Health whose Status is empty, older Podman omits
-    .State.Health entirely, and Docker reports a real status. So the probe
-    renders the status itself rather than testing the struct for presence —
-    an empty render means "nothing to wait on" on every runtime.
-    """
-    rc, out = _runtime_capture(inst, [
-        _resolve_inspect_cmd(inst), "inspect", "-f",
-        "{{if .State.Health}}{{.State.Health.Status}}{{end}}", cid,
-    ])
-    return out.strip() if rc == 0 else ""
-
-
 def _compose_web_startup_cause(inst_id, inst):
     """(web_startup_cause result, web log text) for a Compose instance."""
     path = inst.get("path", "")
@@ -984,225 +675,10 @@ def _compose_web_startup_cause(inst_id, inst):
     return cause, logs
 
 
-def _report_web_unhealthy(inst_id, inst, status):
-    """Explain a web container that never reported healthy.
-
-    Leads with the startup error web logged when there is one; otherwise
-    falls back to the usual suspects, composer and the database.
-    """
-    timeout = (
-        "did not report healthy within %d minutes; its last status was '%s'."
-        % (_WEB_HEALTH_RETRIES * _WEB_HEALTH_DELAY // 60, status or "(none)"))
-    cause, logs = _compose_web_startup_cause(inst_id, inst)
-    if cause:
-        print("Error: %s\n%s\nThe 'web' container for instance '%s' %s"
-              % (cause["cause"], cause["hint"], inst_id, timeout),
-              file=sys.stderr)
-        _dump_web_logs(inst, tail=_WEB_CAUSE_DUMP_LINES, output=logs)
-        return
-    print(
-        "Error: the 'web' container for instance '%s' %s The image's "
-        "healthcheck probes /server-status, which answers only once "
-        "composer and apache have both finished — so this usually means "
-        "composer is still running or failed, or the database web waits "
-        "on never came up." % (inst_id, timeout),
-        file=sys.stderr,
-    )
-    # `up` returning 0 while the database crash-loops is the commoner
-    # failure, and the one no diagnostic covered: compose reports every
-    # container started, so nothing before this point failed.
-    _dump_web_logs(inst, output=logs)
-    _dump_db_error_log(inst)
-
-
-def _wait_web_ready(inst_id, inst):
-    """Block until the instance's web container is ready. Returns an exit code.
-
-    /run-all.sh in the canasta image runs `composer update` synchronously
-    before starting apache, so a `canasta maintenance` (or any other
-    `compose exec web php …`) issued the moment `up -d` returns races composer
-    and crashes on a half-written vendor/. The image's HEALTHCHECK probes
-    /server-status, which answers only once composer AND apache have finished
-    — so "healthy" is the right gate. An image that declares no healthcheck
-    defines its own readiness contract and is not waited on.
-    """
-    cid = _web_container_id(inst)
-    if not cid:
-        print(
-            "Error: started the containers, but no running 'web' container is "
-            "present for instance '%s'. The instance is not up — check "
-            "'canasta list' and the container logs on the host. On rootless "
-            "Podman this is usually lingering: without 'sudo loginctl "
-            "enable-linger <user>', systemd stops the containers as soon as "
-            "the session that started them ends." % inst_id,
-            file=sys.stderr,
-        )
-        return 1
-
-    status = _web_health_status(inst, cid)
-    if status:
-        for attempt in range(_WEB_HEALTH_RETRIES):
-            if status == "healthy":
-                return 0
-            if attempt == 0:
-                print("Waiting for web to become ready...")
-            time.sleep(_WEB_HEALTH_DELAY)
-            status = _web_health_status(inst, cid)
-        _report_web_unhealthy(inst_id, inst, status)
-        return 1
-
-    runtime = _resolve_inspect_cmd(inst)
-    if "podman" not in runtime:
-        return 0
-
-    # Podman renders an empty status for the stock image — the published
-    # image is OCI-format and podman ignores Healthcheck in an OCI config,
-    # and podman runs healthchecks from systemd transient timers that compose
-    # never creates. So ask the container the question the healthcheck would
-    # ask, which depends on nothing but `exec`. 127.0.0.1, not localhost:
-    # localhost resolves to ::1 first under rootless podman, and CanastaBase
-    # before 1.3.19 served /server-status only to 127.0.0.1.
-    #
-    # Best-effort on purpose: a custom image that never serves /server-status
-    # must not turn a missing signal into a failed start.
-    print("Waiting for web to become ready...")
-    for attempt in range(_WEB_PROBE_RETRIES):
-        rc, _out = _runtime_capture(inst, [
-            runtime, "exec", cid,
-            "wget", "-q", "--method=HEAD", "127.0.0.1/server-status",
-        ])
-        if rc == 0:
-            return 0
-        if attempt < _WEB_PROBE_RETRIES - 1:
-            time.sleep(_WEB_PROBE_DELAY)
-    print(
-        "web did not answer /server-status within %d minutes, so the "
-        "readiness gate is being skipped. A custom image that does not serve "
-        "/server-status is expected here. On the stock image this means web "
-        "is still starting, and a command that runs php in the container may "
-        "race composer."
-        % (_WEB_PROBE_RETRIES * _WEB_PROBE_DELAY // 60),
-        file=sys.stderr,
-    )
-    return 0
-
-
-# (path relative to the instance, recurse)
-_ROOTLESS_OPERATOR_DIRS = tuple(
-    (d["path"], d["recurse"]) for d in
-    _load_vars("rootless_operator_dirs.yml")["canasta_rootless_operator_dirs"]
-)
-
-
-def _rootless_operator_chown(inst):
-    """Hand the operator-managed directories back to the operator on
-    rootless Podman.
-
-    The web container's startup rsync re-owns config/, extensions/ and
-    skins/ to www-data, which rootless Podman maps to a host subuid, so
-    every start locks the operator out of them again. Inside
-    `podman unshare` namespace root is the operator. Directories the
-    containers write into (images/, config/persistent, ...) are left alone.
-    """
-    if "podman" not in _resolve_inspect_cmd(inst):
-        return
-    rc, out = _runtime_capture(inst, [
-        "podman", "info", "--format", "{{.Host.Security.Rootless}}",
-    ])
-    if rc != 0 or out.strip() != "true":
-        return
-    path = inst.get("path", "")
-    script = " ".join(
-        "[ ! -d %s ] || chown %s0:0 %s;" % (q, "-R " if recurse else "", q)
-        for q, recurse in (
-            (_shell_quote(os.path.join(path, rel)), recurse)
-            for rel, recurse in _ROOTLESS_OPERATOR_DIRS
-        )
-    )
-    rc, _ = _runtime_capture(inst, ["podman", "unshare", "sh", "-c", script])
-    if rc != 0:
-        print(
-            "Warning: could not return %s/{config,extensions,skins,...} to "
-            "the operator; they may stay owned by the container's subuid."
-            % path,
-            file=sys.stderr,
-        )
-
-
-def _k8s_namespace(instance_id):
-    return "canasta-%s" % instance_id
-
-
-# A pod being deleted keeps phase Running while it drains, so each Running
-# pod is listed with its deletionTimestamp and only one without it is used.
-K8S_POD_JSONPATH = ('jsonpath={range .items[*]}{.metadata.name}{" "}'
-                    '{.metadata.deletionTimestamp}{"\\n"}{end}')
-K8S_POD_PICK_SHELL = "awk 'NF==1{print $1; exit}'"
-
-
-def _k8s_first_live_pod(stdout):
-    """The first pod in K8S_POD_JSONPATH output that is not being deleted."""
-    for line in (stdout or "").splitlines():
-        fields = line.split()
-        if len(fields) == 1:
-            return fields[0]
-    return None
-
-
-def _k8s_get_pod(namespace, component="web"):
-    """Get the name of a running pod by component label."""
-    try:
-        result = subprocess.run(
-            ["kubectl", "get", "pods", "-n", namespace,
-             "-l", "app.kubernetes.io/component=%s" % component,
-             "--field-selector=status.phase=Running",
-             "-o", K8S_POD_JSONPATH],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode != 0:
-            return None
-        return _k8s_first_live_pod(result.stdout)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-
-
-def _k8s_remote_exec_cmd(inst_id, service, command, forward_stdin=True,
-                         user=None):
-    """Shell command that resolves a Running pod and execs `command` in it,
-    for running on the instance's host via ssh — the controller has no
-    kubeconfig for a remote cluster, so both the pod lookup and the exec
-    must happen on the host. Pod selection matches _k8s_get_pod."""
-    ns = _k8s_namespace(inst_id)
-    lookup = (
-        "kubectl get pods -n %s -l app.kubernetes.io/component=%s "
-        "--field-selector=status.phase=Running "
-        "-o '%s' | %s" % (ns, service, K8S_POD_JSONPATH, K8S_POD_PICK_SHELL)
-    )
-    return (
-        'pod="$(%s 2>/dev/null)"; '
-        'if [ -z "$pod" ]; then '
-        "echo \"Error: no running pod found for service '%s'\" >&2; "
-        "exit 1; fi; "
-        'exec kubectl exec%s "$pod" -n %s -c %s -- %s'
-        % (lookup, service, " -i" if forward_stdin else "",
-           ns, service, " ".join(
-               [shlex.quote(a) for a in _k8s_user_argv(user)]
-               + ["/bin/bash", "-c", _shell_quote(command)]))
-    )
-
-
 # The web container's Apache, PHP-FPM, and job runner user. Maintenance
 # scripts run as it so the files they create stay changeable by the web
 # server.
 WEB_USER = "www-data"
-
-
-def _k8s_user_argv(user):
-    """Prefix that runs the rest of a pod command as user. kubectl exec has
-    no user option and runs as the container's user, root in the web
-    container, so the switch happens inside the pod. runuser -u execs the
-    command directly, so the target's nologin shell does not matter."""
-    return ["runuser", "-u", user, "--"] if user else []
 
 
 def _compose_exec_args(service, user=None):
@@ -1216,30 +692,11 @@ def _compose_exec_args(service, user=None):
 
 def _exec_in_container(inst_id, inst, command, service="web", user=None,
                        timeout=30):
-    """Execute a command inside a container/pod. Returns (rc, stdout).
+    """Execute a command inside a container. Returns (rc, stdout).
 
     user runs the command as that container user."""
     host = inst.get("host") or "localhost"
     path = inst.get("path", "")
-    if _is_k8s(inst):
-        if not _is_localhost(host):
-            return _ssh_run(host, _k8s_remote_exec_cmd(
-                inst_id, service, command, forward_stdin=False, user=user),
-                timeout=timeout)
-        ns = _k8s_namespace(inst_id)
-        pod = _k8s_get_pod(ns, service)
-        if not pod:
-            return 1, ""
-        try:
-            result = subprocess.run(
-                ["kubectl", "exec", pod, "-n", ns, "-c", service, "--"]
-                + _k8s_user_argv(user) + ["/bin/bash", "-c", command],
-                capture_output=True, text=True, timeout=timeout,
-            )
-            return result.returncode, result.stdout
-        except (subprocess.TimeoutExpired, OSError):
-            return 1, ""
-
     compose_cmd = _resolve_compose_cmd(inst)
     if _is_localhost(host):
         try:
@@ -1289,17 +746,9 @@ def _composer_failure_details_hint(inst_id):
         inst_id, COMPOSER_FAILED_PATH)
 
 
-def _warn_composer_failure(inst_id, inst):
-    """Print one warning when the last startup composer update failed."""
-    summary = _composer_failure_summary(inst_id, inst)
-    if summary:
-        print("Warning: %s %s" % (summary, _composer_failure_details_hint(inst_id)),
-              file=sys.stderr)
-
-
 def _stream_in_container(inst_id, inst, command, service="web",
                          retry_on_reset=False, user=None):
-    """Run a command inside a container/pod, streaming its stdout and
+    """Run a command inside a container, streaming its stdout and
     stderr to the CLI's stdout and stderr as they arrive. Returns the
     process return code. The streams stay separate so redirecting stdout
     (e.g. `dumpBackup.php > dump.xml`) captures only the script's output.
@@ -1323,42 +772,17 @@ def _stream_in_container(inst_id, inst, command, service="web",
     by default but pipelines through grep/sed/awk are not, and a
     single un-flushed pipe ruins the stream.
 
+    Output is relayed as it arrives rather than a line at a time: a
+    progress counter that redraws one line, such as Semantic MediaWiki's
+    during update.php, writes no newline until its step ends.
+
     user runs the command as that container user.
     """
     host = inst.get("host") or "localhost"
     path = inst.get("path", "")
     wrapped = "stdbuf -oL %s" % command
 
-    if _is_k8s(inst):
-        if not _is_localhost(host):
-            # kubectl and the cluster live on the instance's host — run
-            # the pod lookup and the exec there via ssh, mirroring the
-            # remote Compose branch below. ssh forwards stdin, so
-            # `... < probe.php` redirects still reach the pod.
-            target = _resolve_ssh_target(host)
-            argv = ["ssh"] + _ssh_args() + [
-                target, _k8s_remote_exec_cmd(inst_id, service, wrapped,
-                                             user=user),
-            ]
-            cwd = None
-        else:
-            ns = _k8s_namespace(inst_id)
-            pod = _k8s_get_pod(ns, service)
-            if not pod:
-                print(
-                    "Error: no running pod found for service '%s'" % service,
-                    file=sys.stderr,
-                )
-                return 1
-            # -i forwards the CLI's stdin, matching `docker compose exec`
-            # on the Compose paths, so redirects like
-            # `canasta maintenance script eval < probe.php` work on K8s
-            # too.
-            argv = [
-                "kubectl", "exec", "-i", pod, "-n", ns, "-c", service, "--",
-            ] + _k8s_user_argv(user) + ["/bin/bash", "-c", wrapped]
-            cwd = None
-    elif _is_localhost(host):
+    if _is_localhost(host):
         compose_cmd = _resolve_compose_cmd(inst)
         argv = compose_cmd + _compose_exec_args(service, user) + [
             "/bin/bash", "-c", wrapped,
@@ -1384,17 +808,16 @@ def _stream_in_container(inst_id, inst, command, service="web",
                 argv,
                 cwd=cwd,
                 stdout=subprocess.PIPE,
-                text=True,
-                bufsize=1,
             )
         except OSError as e:
             print("Error: %s" % e, file=sys.stderr)
             return 1
 
+        sys.stdout.flush()
         try:
-            for line in iter(proc.stdout.readline, ""):
-                sys.stdout.write(line)
-                sys.stdout.flush()
+            for chunk in iter(lambda: proc.stdout.read1(65536), b""):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
         except KeyboardInterrupt:
             proc.terminate()
             try:
@@ -1407,11 +830,8 @@ def _stream_in_container(inst_id, inst, command, service="web",
     # When streaming over SSH to a remote host, retry on a connection-level
     # reset (ssh exit 255) ONLY when the caller opted in (idempotent command)
     # — re-streaming a non-idempotent operator script would double-apply it.
-    # localhost and in-cluster `kubectl exec` never return 255.
-    is_remote_ssh = (
-        not _is_k8s(inst) and not _is_localhost(host)
-    )
-    if is_remote_ssh and retry_on_reset:
+    # localhost never returns 255.
+    if not _is_localhost(host) and retry_on_reset:
         return _retry_on_ssh_reset(_run)
     return _run()
 
@@ -1456,22 +876,29 @@ def _maint_run_command(tokens, wiki):
 
 
 def _read_registry(conf_path):
-    if not os.path.isfile(conf_path):
-        return {}
-    with open(conf_path) as f:
-        data = json.load(f)
-    instances = data.get("Instances", data.get("Installations", {}))
-    return instances
+    try:
+        return canasta_config.read_config_file(conf_path)["Instances"]
+    except ValueError as e:
+        print("Error: cannot read the registry %s: %s" % (conf_path, e),
+              file=sys.stderr)
+        sys.exit(1)
+
+
+def _update_registry(conf_path, update):
+    """Apply update(instances) to the registry under its lock, reading it
+    afresh so a change another command made meanwhile is kept."""
+    config_dir = os.path.dirname(conf_path)
+    with canasta_config.locked(config_dir):
+        data = canasta_config.read_config_file(conf_path)
+        update(data["Instances"])
+        canasta_config.write_config(config_dir, data)
 
 
 def _write_registry(conf_path, instances):
-    if os.path.isfile(conf_path):
-        with open(conf_path) as f:
-            data = json.load(f)
-    else:
-        data = {}
-    data["Instances"] = instances
-    canasta_config.write_config(os.path.dirname(conf_path), data)
+    def replace(current):
+        current.clear()
+        current.update(instances)
+    _update_registry(conf_path, replace)
 
 
 def _host_matches(stored, target):
@@ -1501,10 +928,9 @@ def _ssh_args():
     # plants when running through Ansible — direct commands that SSH
     # to a remote should expose the same agent so any forge auth
     # (gitops one-shots, future scripts) works the same way.
-    # ServerAliveInterval keeps long-running commands (e.g.
-    # `helm upgrade --wait --timeout 15m` from `canasta scale`) from
-    # tripping a NAT / firewall idle drop and reporting a bogus
-    # "Broken pipe" while the remote is still working.
+    # ServerAliveInterval keeps long-running commands (e.g. a
+    # streamed update.php) from tripping a NAT / firewall idle drop
+    # and reporting a bogus "Broken pipe" while the remote is still working.
     extra = os.environ.get(
         "ANSIBLE_SSH_ARGS",
         "-o StrictHostKeyChecking=accept-new -o %s "
@@ -1530,7 +956,7 @@ def _ssh_run(host, cmd, docker_host=None, timeout=30):
     # _resolve_ssh_target maps short names to their actual SSH target
     # (user@hostname) via hosts.yml; if there's no match it returns
     # `host` unchanged, so real hostnames/IPs/user@host strings keep
-    # working. Without this, `canasta argocd password --host node1`
+    # working. Without this, a command run with `--host node1`
     # ends up running `ssh node1 …` which fails with "Could not
     # resolve hostname node1" even though canasta knows the mapping.
     target = _resolve_ssh_target(host)
@@ -1730,6 +1156,16 @@ def _resolve_compose_cmd(inst):
     return ["docker", "compose"]
 
 
+def _is_podman(inst):
+    """Whether the instance's container runtime is Podman."""
+    return "podman" in os.path.basename(_resolve_inspect_cmd(inst))
+
+
+def _runtime_label(inst):
+    """Docker or Podman: the container runtime the instance runs on."""
+    return "Podman" if _is_podman(inst) else "Docker"
+
+
 def _resolve_inspect_cmd(inst):
     """Resolve the inspect (docker/podman) command for an instance.
 
@@ -1776,13 +1212,6 @@ def _is_local_target(host):
     instance registered as 127.0.0.1 from ssh to local execution.
     """
     return _is_localhost(host) or (host or "").strip() in ("127.0.0.1", "::1")
-
-
-def _check_dir_exists(path, host):
-    if _is_localhost(host):
-        return os.path.isdir(path)
-    rc, _ = _ssh_run(host, "test -d %s" % _shell_quote(path))
-    return rc == 0
 
 
 def _shell_quote(s):
@@ -1842,13 +1271,6 @@ def _docker_env(docker_host):
     return env
 
 
-def _check_running(instance_id, path, orchestrator, host, docker_host=None,
-                    compose_cmd=None):
-    if canasta_config.is_k8s_orchestrator(orchestrator):
-        return _check_running_k8s(instance_id, host)
-    return _check_running_compose(path, host, docker_host, compose_cmd)
-
-
 def _capture_in_instance(path, host, docker_host, argv,
                          capture_stderr=False):
     """Run argv in the instance directory and return stdout, or None.
@@ -1892,7 +1314,7 @@ def _compose_paused_services(inst):
     """Sorted names of the instance's paused Compose services, [] when
     none are paused or the runtime cannot be asked."""
     runtime = _resolve_inspect_cmd(inst)
-    kind = "podman" if "podman" in os.path.basename(runtime) else "docker"
+    kind = "podman" if _is_podman(inst) else "docker"
     rc, out = _runtime_capture(inst, [
         runtime, "ps", "--filter", "status=paused",
         "--filter", "label=com.docker.compose.project=%s"
@@ -1904,43 +1326,6 @@ def _compose_paused_services(inst):
     return sorted({ln.strip() for ln in out.splitlines() if ln.strip()})
 
 
-def _missing_profile_services(inst, compose_cmd=None):
-    """Services the active COMPOSE_PROFILES imply that are not running.
-
-    A running web container is not the same as a converged instance: a
-    profile added since the last converge (a feature just enabled, or
-    COMPOSE_PROFILES repaired) names a service nothing has started, and
-    `up -d` is the only step that would start it. Compose itself answers
-    which services the active profiles imply, so this cannot drift from
-    the profile map.
-
-    An unreadable service list returns [] — the caller then behaves as it
-    did before, skipping on a running web container rather than forcing a
-    converge on a bad reading.
-    """
-    path = inst.get("path", "")
-    host = inst.get("host") or "localhost"
-    docker_host = inst.get("dockerHost")
-    if compose_cmd is None:
-        compose_cmd = _resolve_compose_cmd(inst)
-    expected = _capture_in_instance(
-        path, host, docker_host,
-        list(compose_cmd) + _compose_profile_args(inst)
-        + ["config", "--services"],
-    )
-    if expected is None:
-        return []
-    runtime = "podman" if "podman" in compose_cmd[0] else "docker"
-    running = _capture_in_instance(
-        path, host, docker_host,
-        [runtime, "ps", "--filter", "status=running",
-         "--filter",
-         "label=com.docker.compose.project=%s" % _compose_project(path),
-         "--format", _PS_SERVICE_FORMAT[runtime]],
-    )
-    return sorted(set(expected.split()) - set((running or "").split()))
-
-
 _SECRET_CLASSIFICATION = None
 
 
@@ -1948,8 +1333,8 @@ def _secret_classification():
     """The canonical secret classification, read from the file that defines it.
 
     vars/secret_classification.yml is the one definition of "this key's
-    value is a secret", already driving no_log, the gitops placeholders
-    and the K8s Secret split. Reading it here keeps the CLI's own output
+    value is a secret", already driving no_log and the gitops
+    placeholders. Reading it here keeps the CLI's own output
     from drifting into a second, quieter opinion.
     """
     global _SECRET_CLASSIFICATION
@@ -2026,47 +1411,10 @@ def _check_running_compose(path, host, docker_host=None, compose_cmd=None):
         return rc == 0 and stdout.strip() != ""
 
 
-def _check_running_k8s(instance_id, host):
-    """True if the instance's web deployment has ≥1 ready replica.
-
-    For remote hosts, SSH and run kubectl on the host — its kubeconfig
-    points at the cluster it's part of. Running kubectl on the laptop
-    (the previous behavior) only worked when the laptop happened to
-    have a kubeconfig for that cluster, otherwise the call hit
-    whatever the laptop's KUBECONFIG pointed at (Docker Desktop, an
-    unrelated cluster, ...) and reported STOPPED for instances that
-    were running fine.
-    """
-    if _is_localhost(host):
-        try:
-            result = subprocess.run(
-                [
-                    "kubectl", "get",
-                    "deployment/canasta-%s-web" % instance_id,
-                    "-n", "canasta-%s" % instance_id,
-                    "-o", "jsonpath={.status.readyReplicas}",
-                ],
-                capture_output=True, text=True, timeout=10,
-            )
-            return (
-                result.returncode == 0
-                and result.stdout.strip() not in ("", "0")
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            return False
-    cmd = (
-        "kubectl get deployment/canasta-%s-web "
-        "-n canasta-%s -o jsonpath='{.status.readyReplicas}'"
-        % (instance_id, instance_id)
-    )
-    rc, stdout = _ssh_run(host, cmd)
-    return rc == 0 and stdout.strip() not in ("", "0")
-
-
 # --- web container state (shared by list and doctor) ---
 #
 # Present-or-absent is not enough: a web container that crash-loops is still
-# listed by `ps`, and a crash-looping pod is intermittently ready.
+# listed by `ps`.
 
 WEB_RUNNING = "RUNNING"
 WEB_UNHEALTHY = "UNHEALTHY"
@@ -2141,6 +1489,8 @@ def _compose_web_state(ps_out, restart_count):
 
 
 def _web_state_compose(inst):
+    """WEB_RUNNING, WEB_UNHEALTHY, WEB_PAUSED or WEB_STOPPED for an
+    instance's web."""
     rc, out = _runtime_capture(inst, _compose_web_ps_argv(inst), timeout=10)
     if rc != 0:
         return WEB_STOPPED
@@ -2171,92 +1521,9 @@ def _remote_restart_counts(text):
     return counts
 
 
-# name|ready|restartCount|waiting reason|last exit code, per web pod.
-_K8S_WEB_PODS_JSONPATH = (
-    '{range .items[*]}{.metadata.name}|'
-    '{range .status.containerStatuses[?(@.name=="web")]}'
-    '{.ready}|{.restartCount}|{.state.waiting.reason}|'
-    '{.lastState.terminated.exitCode}{end}{"\\n"}{end}'
-)
-
-
-def _k8s_web_pods_argv(instance_id):
-    return [
-        "kubectl", "get", "pods", "-n", "canasta-%s" % instance_id,
-        "-l", "app.kubernetes.io/component=web",
-        "-o", "jsonpath=%s" % _K8S_WEB_PODS_JSONPATH,
-    ]
-
-
-def _k8s_web_pods(out):
-    """Parse _K8S_WEB_PODS_JSONPATH output into one dict per web pod."""
-    pods = []
-    for line in (out or "").splitlines():
-        fields = line.strip().split("|")
-        if len(fields) < 3 or not fields[0]:
-            continue
-        fields += [""] * (5 - len(fields))
-        try:
-            restarts = int(fields[2])
-        except ValueError:
-            restarts = 0
-        pods.append({
-            "name": fields[0],
-            "ready": fields[1] == "true",
-            "restarts": restarts,
-            "reason": fields[3],
-            "exit_code": fields[4],
-        })
-    return pods
-
-
-def _k8s_pod_unhealthy(pod):
-    """A web pod that is not ready and has crashed at least once."""
-    return not pod["ready"] and (
-        pod["reason"] == "CrashLoopBackOff" or pod["restarts"] > 0)
-
-
-def _k8s_web_state(pods):
-    """WEB_RUNNING, WEB_UNHEALTHY or WEB_STOPPED for a list of web pods.
-
-    A pod that is still starting, never having crashed, is not yet RUNNING.
-    """
-    if any(_k8s_pod_unhealthy(p) for p in pods):
-        return WEB_UNHEALTHY
-    if any(p["ready"] for p in pods):
-        return WEB_RUNNING
-    return WEB_STOPPED
-
-
-def _k8s_web_pods_query(instance_id, host):
-    """(rc, stdout) of the web pod query, run where the cluster's
-    kubeconfig is: locally, or on the instance's host."""
-    argv = _k8s_web_pods_argv(instance_id)
-    if _is_localhost(host):
-        try:
-            result = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10)
-            return result.returncode, result.stdout
-        except (subprocess.TimeoutExpired, OSError):
-            return 1, ""
-    return _ssh_run(host, " ".join(_shell_quote(a) for a in argv))
-
-
-def _web_state_k8s(instance_id, host):
-    rc, out = _k8s_web_pods_query(instance_id, host)
-    return _k8s_web_state(_k8s_web_pods(out)) if rc == 0 else WEB_STOPPED
-
-
-def _web_state(instance_id, inst):
-    """WEB_RUNNING, WEB_UNHEALTHY or WEB_STOPPED for an instance's web."""
-    if _is_k8s(inst):
-        return _web_state_k8s(instance_id, inst.get("host") or "localhost")
-    return _web_state_compose(inst)
-
-
 # --- wiki liveness probe (shared by wiki-check and list) ---
 #
-# The orchestrator checks above answer "is the workload up"; this one
+# The container checks above answer "is the workload up"; this one
 # answers "is the wiki actually serving MediaWiki", which is what a
 # reader experiences. A container can be up while MediaWiki 500s.
 
@@ -2568,7 +1835,7 @@ def _gather_instance_info(inst_id, inst):
     """
     host = inst.get("host") or "localhost"
     path = inst.get("path", "")
-    orchestrator = inst.get("orchestrator", "compose")
+    runtime = _runtime_label(inst)
     # Per-instance socket: many instances are gathered concurrently, so target
     # this one's rootless socket via a per-command DOCKER_HOST rather than the
     # process-global env another thread might read.
@@ -2577,9 +1844,6 @@ def _gather_instance_info(inst_id, inst):
 
     if _is_localhost(host):
         return _gather_local(inst_id, inst)
-
-    if _is_k8s(inst):
-        return _gather_k8s(inst_id, path, host)
 
     env_prefix = (
         "DOCKER_HOST=%s " % _shell_quote(docker_host) if docker_host else "")
@@ -2611,10 +1875,10 @@ def _gather_instance_info(inst_id, inst):
 
     rc, stdout = _ssh_run(host, script)
     if rc == _SSH_CONN_FAILURE_RC:
-        return _make_detail(inst_id, host, path, orchestrator, "UNREACHABLE",
+        return _make_detail(inst_id, host, path, runtime, "UNREACHABLE",
                             [])
     if rc != 0 and not stdout.strip():
-        return _make_detail(inst_id, host, path, orchestrator, "NOT FOUND", [])
+        return _make_detail(inst_id, host, path, runtime, "NOT FOUND", [])
 
     parts = stdout.split(_SENTINEL + "\n")
     dir_ok = parts[0].strip() == "DIR_OK" if len(parts) > 0 else False
@@ -2637,52 +1901,29 @@ def _gather_instance_info(inst_id, inst):
     status = (_compose_web_state(running_raw, restart_counts.get)
               if dir_ok else "NOT FOUND")
 
-    return _make_detail(inst_id, host, path, orchestrator, status, wikis,
+    return _make_detail(inst_id, host, path, runtime, status, wikis,
                        interrupted, pull_unfinished,
-                       dir_ok and _wiki_db_move_pending(db_env, False))
+                       dir_ok and _wiki_db_move_pending(db_env))
 
 
 def _gather_local(inst_id, inst):
     host = inst.get("host") or "localhost"
     path = inst.get("path", "")
-    orchestrator = inst.get("orchestrator", "compose")
+    runtime = _runtime_label(inst)
     dir_exists = os.path.isdir(path)
     wikis = _read_wikis(path, host) if dir_exists else []
-    status = _web_state(inst_id, inst) if dir_exists else "NOT FOUND"
+    status = _web_state_compose(inst) if dir_exists else "NOT FOUND"
 
     interrupted = dir_exists and os.path.exists(
         os.path.join(path, RESTORE_MARKER))
-    return _make_detail(inst_id, host, path, orchestrator, status, wikis,
+    return _make_detail(inst_id, host, path, runtime, status, wikis,
                        interrupted,
                        dir_exists and _unfinished_pull(path, host) is not None,
                        dir_exists and _wiki_db_move_pending(
-                           _read_env_file(path, host), _is_k8s(inst)))
+                           _read_env_file(path, host)))
 
 
-def _gather_k8s(inst_id, path, host):
-    if _is_localhost(host):
-        dir_exists = _check_dir_exists(path, host)
-        db_env = _read_env_file(path, host) if dir_exists else {}
-    else:
-        qpath = _shell_quote(path)
-        rc, stdout = _ssh_run(host, "test -d %s || exit 1; %s; true" % (
-            qpath, _db_account_env_grep(qpath)))
-        if rc == _SSH_CONN_FAILURE_RC:
-            return _make_detail(inst_id, host, path, "kubernetes",
-                                "UNREACHABLE", [])
-        dir_exists = rc == 0
-        db_env = _parse_db_account_env(stdout) if dir_exists else {}
-    wikis = _read_wikis(path, host) if dir_exists else []
-
-    status = _web_state_k8s(inst_id, host) if dir_exists else "NOT FOUND"
-
-    return _make_detail(inst_id, host, path, "kubernetes", status, wikis,
-                       dir_exists and _read_restore_marker(path, host) is not None,
-                       dir_exists and _unfinished_pull(path, host) is not None,
-                       _wiki_db_move_pending(db_env, True))
-
-
-def _make_detail(inst_id, host, path, orchestrator, status, wikis,
+def _make_detail(inst_id, host, path, runtime, status, wikis,
                  interrupted_restore=False, unfinished_pull=False,
                  db_move_pending=False):
     # An interrupted restore or an unfinished gitops pull leaves the instance
@@ -2698,7 +1939,7 @@ def _make_detail(inst_id, host, path, orchestrator, status, wikis,
         "id": inst_id,
         "host": host,
         "path": path,
-        "orchestrator": orchestrator.upper(),
+        "runtime": runtime,
         "status": status,
         "wikis": wikis,
     }
@@ -2716,7 +1957,7 @@ def _print_table(details):
     hw = max(host_lengths) + 2
 
     print("%-16s%-*s%s" % ("Canasta ID", hw, "Host", "Instance Path"))
-    print("  %-14s%s" % ("Orchestrator", "Status"))
+    print("  %-14s%s" % ("Runtime", "Status"))
     print("  %-14s%s" % ("Wiki ID", "Wiki URL"))
     print("\u2500" * (16 + hw + 20))
 
@@ -2724,7 +1965,7 @@ def _print_table(details):
         print(
             "%-16s%-*s%s" % (d["id"], hw, d["host"], d["path"])
         )
-        print("  %-14s%s" % (d["orchestrator"], d["status"]))
+        print("  %-14s%s" % (d["runtime"], d["status"]))
         if d["wikis"]:
             for w in d["wikis"]:
                 url = w.get("url") or ""
@@ -2785,51 +2026,3 @@ def _resolve_ssh_target(host):
     target = entry.get("ansible_host") or host
     user = entry.get("ansible_user")
     return ("%s@%s" % (user, target)) if user else target
-
-
-def _read_remote_or_local_file(path, host):
-    """Read a file from localhost or a remote host. Returns content or
-    None on error."""
-    if _is_localhost(host):
-        try:
-            with open(path) as f:
-                return f.read()
-        except OSError as e:
-            print("Error reading %s: %s" % (path, e), file=sys.stderr)
-            return None
-    rc, content = _ssh_run(host, "cat %s 2>/dev/null" % _shell_quote(path))
-    if rc != 0:
-        print("Error reading remote %s" % path, file=sys.stderr)
-        return None
-    return content
-
-
-def _write_remote_or_local_file(path, host, content):
-    """Write content to path on localhost or a remote host. Returns True
-    on success."""
-    if _is_localhost(host):
-        try:
-            with open(path, "w") as f:
-                f.write(content)
-            return True
-        except OSError as e:
-            print("Error writing %s: %s" % (path, e), file=sys.stderr)
-            return False
-    target = _resolve_ssh_target(host)
-    ssh_cmd = ["ssh"] + _ssh_args() + [target, "cat > %s" % _shell_quote(path)]
-    try:
-        result = subprocess.run(
-            ssh_cmd, input=content, text=True,
-            capture_output=True, timeout=30,
-        )
-    except (subprocess.TimeoutExpired, OSError) as e:
-        print("Error writing remote %s: %s" % (path, e), file=sys.stderr)
-        return False
-    if result.returncode != 0:
-        print(
-            "Error writing remote %s: %s"
-            % (path, (result.stderr or "").strip()),
-            file=sys.stderr,
-        )
-        return False
-    return True

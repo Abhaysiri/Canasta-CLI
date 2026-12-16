@@ -3,31 +3,31 @@
 # Loaded via the `filter_plugins` path in ansible.cfg (see canasta_crowdsec.py).
 
 import os
-import re
 import sys
+
+import yaml
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "roles", "common", "module_utils"))
 
-from canasta_image_pin import (  # noqa: E402
+from canasta_image_pin import (
+    CANASTA_REPOSITORY,
     base_image_for,
+    predates_release_major,
     release_image,
     retarget_release_image,
 )
 
-_CANASTA_RELEASE = re.compile(
-    r"^ghcr\.io/canastawiki/canasta:(\d+)\.(\d+)\.(\d+)$")
-
 
 def canasta_release_version(image):
-    """The (major, minor, patch) of a released Canasta image reference, or
-    None for anything else: a custom repository, canasta-base, a named tag
-    such as latest, or a digest."""
-    match = _CANASTA_RELEASE.match(str(image or ""))
-    if not match:
+    """The version key (see canasta_image_pin.version_key) of a released
+    Canasta image reference, or None for anything else: a custom
+    repository, canasta-base, a named tag such as latest, or a digest."""
+    pin = release_image(image)
+    if pin is None or pin[0] != CANASTA_REPOSITORY:
         return None
-    return tuple(int(part) for part in match.groups())
+    return pin[1]
 
 
 def canasta_retarget_base_image(build_args, target_image):
@@ -89,12 +89,58 @@ def canasta_build_arg_keys(build_args):
     return [_build_arg_key(arg) for arg in build_args or []]
 
 
+# The services whose image the CLI sets through a .env key.
+MANAGED_IMAGES = (("web", "CANASTA_IMAGE"), ("caddy", "CANASTA_CADDY_IMAGE"))
+
+
+def canasta_override_upgrade_problems(text):
+    """What in the text of an instance's docker-compose.override.yml would
+    keep an upgrade from taking effect or the instance from starting after
+    it, as sentences. Text that is empty or not a Compose mapping has none.
+
+    An image the override gives a managed service wins over the .env key
+    the upgrade moves, unless the override builds that image or names the
+    key itself. The stack no longer defines an elasticsearch service, so
+    one in the override either has no image, which Compose refuses, or
+    runs an Elasticsearch nothing uses.
+    """
+    try:
+        data = yaml.safe_load(text or "")
+    except yaml.YAMLError:
+        return []
+    services = data.get("services") if isinstance(data, dict) else None
+    if not isinstance(services, dict):
+        return []
+    problems = []
+    for service, key in MANAGED_IMAGES:
+        spec = services.get(service)
+        if not isinstance(spec, dict) or "build" in spec:
+            continue
+        image = spec.get("image")
+        if image and "${" + key not in str(image):
+            problems.append(
+                "docker-compose.override.yml sets the image of the %s service "
+                "to %s, which overrides %s, so the upgrade would leave %s on "
+                "that image. Remove the image line from the %s service."
+                % (service, image, key, service, service))
+    if "elasticsearch" in services:
+        problems.append(
+            "docker-compose.override.yml defines an elasticsearch service. "
+            "Search runs on the host's OpenSearch, and the stack no longer "
+            "defines that service, so it would keep the instance from "
+            "starting or run an Elasticsearch nothing uses. Remove the "
+            "elasticsearch service from the file.")
+    return problems
+
+
 class FilterModule:
     def filters(self):
         return {
+            "canasta_override_upgrade_problems": canasta_override_upgrade_problems,
             "canasta_retarget_base_image": canasta_retarget_base_image,
             "canasta_retarget_release_image": retarget_release_image,
             "canasta_base_image_for": base_image_for,
+            "canasta_predates_release_major": predates_release_major,
             "canasta_set_build_args": canasta_set_build_args,
             "canasta_unset_build_args": canasta_unset_build_args,
             "canasta_build_arg_keys": canasta_build_arg_keys,

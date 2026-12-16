@@ -1,4 +1,4 @@
-"""Structural guard: the Compose stop path reconciles COMPOSE_PROFILES before
+"""Structural guard: the stop path reconciles COMPOSE_PROFILES before
 `down`.
 
 `docker compose down` only tears down services in the active profiles, so a
@@ -14,7 +14,7 @@ import yaml
 
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-STOP = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks", "stop.yml")
+STOP = os.path.join(REPO_ROOT, "roles", "compose", "tasks", "stop.yml")
 
 
 def _includes(task):
@@ -24,20 +24,13 @@ def _includes(task):
     return inc or ""
 
 
-def _compose_block():
+def _stop_tasks():
     with open(STOP) as f:
-        tasks = yaml.safe_load(f)
-    compose = next(
-        (t for t in tasks if t.get("when") == "not (instance_is_k8s | bool)"
-         and t.get("block")),
-        None,
-    )
-    assert compose is not None, "stop.yml must have a Compose block"
-    return compose["block"]
+        return yaml.safe_load(f)
 
 
 def test_stop_syncs_profiles_before_down():
-    block = _compose_block()
+    block = _stop_tasks()
     sync_idx = next(
         (i for i, t in enumerate(block)
          if "sync_compose_profiles.yml" in _includes(t)),

@@ -16,7 +16,7 @@ import textwrap
 import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DESTROY = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks", "destroy.yml")
+DESTROY = os.path.join(REPO_ROOT, "roles", "compose", "tasks", "destroy.yml")
 DELETE = os.path.join(REPO_ROOT, "roles", "delete", "tasks", "main.yml")
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
 
@@ -90,7 +90,6 @@ class TestDestroyRemovesDevModeCode:
         proc = _play(tmp_path, [{"ansible.builtin.include_tasks": DESTROY}], {
             "instance_path": str(inst),
             "instance_id": "inst",
-            "instance_is_k8s": False,
             "compose_command": str(stub) + " compose",
             "inspect_command": str(stub),
         })

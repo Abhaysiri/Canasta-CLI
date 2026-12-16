@@ -1,12 +1,11 @@
-"""`config set --secret [--web]` on Compose.
+"""`config set --secret [--web]`.
 
 The value goes in .env, where Compose interpolates it into any service that
 references ${KEY}; the key name is recorded in config/secret-keys so gitops
 and `config get` treat it as a secret whatever it is called. --web lists the
 key in config/secret-keys-web, rendered to docker-compose.web-env.yml, which
 passes it to the web container. On a gitops instance the value gets an
-env.template placeholder and a vars.yaml entry. Kubernetes keeps using
-config/secrets.env and config/secrets-web.
+env.template placeholder and a vars.yaml entry.
 """
 
 import os
@@ -20,7 +19,7 @@ from mock_ansible import run_module_with_params
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CONFIG_TASKS = os.path.join(REPO_ROOT, "roles", "config", "tasks")
-ORCH_TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+ORCH_TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 GITOPS_TASKS = os.path.join(REPO_ROOT, "roles", "gitops", "tasks")
 CLASSIFICATION = os.path.join(REPO_ROOT, "vars", "secret_classification.yml")
 GITIGNORE = os.path.join(
@@ -133,15 +132,15 @@ class TestComposeLayering:
             body = _read(os.path.join(ORCH_TASKS, name))
             assert "include_tasks: compose_file_args.yml" in body, name
 
-    def test_update_config_renders_on_compose_only(self):
+    def test_update_config_renders(self):
         tasks = _load(os.path.join(ORCH_TASKS, "update_config.yml"))
         render = [t for t in tasks
                   if "render_web_env.yml" in str(t.get(
                       "ansible.builtin.include_tasks", ""))]
-        assert render and str(render[0]["when"]) == "not (instance_is_k8s | bool)"
+        assert render and "when" not in render[0]
 
     def test_gitops_pull_renders_and_restarts_on_list_change(self):
-        body = _read(os.path.join(GITOPS_TASKS, "pull_compose.yml"))
+        body = _read(os.path.join(GITOPS_TASKS, "_pull.yml"))
         assert "render_web_env.yml" in body
         fingerprint = _read(os.path.join(GITOPS_TASKS, "_rendered_fingerprint.yml"))
         assert '"secret-keys-web"' in fingerprint
@@ -169,21 +168,19 @@ class TestComposeLayering:
 
 
 class TestDispatch:
-    def test_set_and_unset_dispatch_to_compose(self):
-        body = _read(os.path.join(ORCH_TASKS, "config_set_secret.yml"))
-        assert "_set_secret_compose.yml" in body
-        assert "_unset_secret_compose.yml" in _read(
-            os.path.join(ORCH_TASKS, "config_unset_secret.yml"))
-        assert "config_unset_secret.yml" in _read(
+    def test_set_and_unset_include_the_secret_writes(self):
+        assert "roles/config/tasks/_store_secrets.yml" in _read(
+            os.path.join(CONFIG_TASKS, "_set_secret.yml"))
+        assert "roles/config/tasks/_remove_secrets.yml" in _read(
             os.path.join(CONFIG_TASKS, "_unset_secret.yml"))
 
     def test_compose_value_write_is_no_log(self):
-        tasks = _load(os.path.join(CONFIG_TASKS, "_set_secret_compose.yml"))
+        tasks = _load(os.path.join(CONFIG_TASKS, "_store_secrets.yml"))
         write = [t for t in tasks if t["name"] == "Write each secret to .env"]
         assert write and write[0]["no_log"] is True
 
     def test_init_and_join_classify_listed_keys(self):
-        for name in ("init_compose.yml", "join.yml"):
+        for name in ("_init.yml", "join.yml"):
             assert "config/secret-keys" in _read(
                 os.path.join(GITOPS_TASKS, name)), name
 
@@ -211,8 +208,8 @@ def _play(tmp_path, inst, tasks_file, extra):
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
-        "vars": dict({"instance_path": str(inst), "canasta_root": REPO_ROOT,
-                      "instance_orchestrator": "compose"}, **extra),
+        "vars": dict({"instance_path": str(inst), "canasta_root": REPO_ROOT},
+                     **extra),
         "tasks": [
             {"ansible.builtin.include_vars": {"file": CLASSIFICATION}},
             {"ansible.builtin.include_tasks": tasks_file},
@@ -228,13 +225,13 @@ def _play(tmp_path, inst, tasks_file, extra):
 
 def _set(tmp_path, inst):
     return _play(tmp_path, inst,
-                 os.path.join(CONFIG_TASKS, "_set_secret_compose.yml"),
+                 os.path.join(CONFIG_TASKS, "_store_secrets.yml"),
                  {"_config_settings": ["OAUTH_CLIENT=%s" % VALUE], "web": True})
 
 
 def _unset(tmp_path, inst):
     return _play(tmp_path, inst,
-                 os.path.join(CONFIG_TASKS, "_unset_secret_compose.yml"),
+                 os.path.join(CONFIG_TASKS, "_remove_secrets.yml"),
                  {"keys": "OAUTH_CLIENT MW_SITE_FQDN"})
 
 

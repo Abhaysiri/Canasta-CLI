@@ -13,20 +13,20 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
+import direct_commands
 
 GITOPS = os.path.join(REPO_ROOT, "roles", "gitops")
 SSH_KEY_TASKS = os.path.join(GITOPS, "tasks", "_ssh_key.yml")
 FLOWS = ("init", "join", "push", "pull", "fix_submodules", "diff")
 
 
-def _play(tmp_path, inst, extra_vars=None, k8s=False):
+def _play(tmp_path, inst, extra_vars=None):
     play = tmp_path / "play.yml"
     play.write_text(yaml.safe_dump([{
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
-        "vars": {"instance_path": str(inst), "instance_is_k8s": k8s,
+        "vars": {"instance_path": str(inst),
                  "ansible_python_interpreter": sys.executable},
         "tasks": [
             {"ansible.builtin.include_tasks": SSH_KEY_TASKS},
@@ -82,7 +82,7 @@ class TestEveryRemoteFlowUsesIt:
 
 
 def _git_ssh_command(cwd, ssh_key=None):
-    script = direct_commands._git_ssh_env_prefix(ssh_key) + \
+    script = direct_commands.gitops._git_ssh_env_prefix(ssh_key) + \
         'printf %s "$GIT_SSH_COMMAND"'
     return subprocess.run(["sh", "-c", script], cwd=cwd, capture_output=True,
                           text=True, check=True).stdout

@@ -15,7 +15,7 @@ from ansible.template import Templar, trust_as_template
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 REBUILD = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "upgrade_rebuild_buildable.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "upgrade_rebuild_buildable.yml")
 UPGRADE_MAIN = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "main.yml")
 UPGRADE_PLAY = os.path.join(REPO_ROOT, "playbooks", "upgrade.yml")
 
@@ -50,7 +50,7 @@ def _template(expr, variables):
 
 class TestTheBuildFailureIsRecorded:
     def test_build_is_not_ignore_errors(self):
-        build = _task(REBUILD, "Rebuild buildable services if image was bumped (Compose)")
+        build = _task(REBUILD, "Rebuild buildable services if image was bumped")
         assert "ignore_errors" not in build
         assert build["failed_when"] is False
         assert build["register"] == "_upgrade_build_results"

@@ -1,10 +1,10 @@
 """config/backup-schedule.yml in the single-duration form is rewritten.
 
 Before the retention policy became a mapping, the file carried one
-purge_older_than duration, meaning --keep-within. Upgrade, restore and
-gitops pull all read the file through backup_schedule_read.yml, which
-rewrites that form as a retention policy and stages it for gitops, so no
-reader has to understand the old key.
+purge_older_than duration, meaning --keep-within. Upgrade and restore
+read the file through backup_schedule_read.yml, which rewrites that form
+as a retention policy, so no reader has to understand the old key. Each
+host keeps its own schedule, so the rewrite is not staged for gitops.
 """
 
 import json
@@ -16,11 +16,11 @@ import pytest
 import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-READ = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+READ = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                     "backup_schedule_read.yml")
-REMATERIALIZE = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+REMATERIALIZE = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                              "backup_schedule_rematerialize.yml")
-UPGRADE_MAIN = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "main.yml")
+UPGRADE_MIGRATIONS = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "run_migrations.yml")
 MIGRATION = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "migrations",
                          "convert_backup_schedule_retention.yml")
 PROBE = os.path.join(REPO_ROOT, "roles", "upgrade", "files",
@@ -89,12 +89,11 @@ class TestRead:
         assert _read(tmp_path, inst) == expected
         assert _on_disk(inst) == expected
 
-    def test_the_rewrite_is_staged_for_gitops(self, tmp_path):
+    def test_the_rewrite_is_not_staged_for_gitops(self, tmp_path):
         inst = _instance(tmp_path, "cron_expression: 0 2 * * 0\n"
                                    "purge_older_than: 90d\n")
         _read(tmp_path, inst)
-        assert _git(inst, "diff", "--cached", "--name-only").split() == [
-            "config/backup-schedule.yml"]
+        assert _git(inst, "diff", "--cached", "--name-only").split() == []
 
     def test_a_retention_policy_beside_the_old_key_wins(self, tmp_path):
         inst = _instance(tmp_path, "cron_expression: 0 2 * * 0\n"
@@ -133,14 +132,14 @@ class TestRead:
 
 class TestWiring:
     def test_rematerialize_reads_through_the_rewrite(self):
-        """Restore and gitops pull both re-materialize the crontab."""
+        """A restore re-materializes the crontab."""
         with open(REMATERIALIZE) as f:
             text = f.read()
         assert "backup_schedule_read.yml" in text
         assert "purge_older_than" not in text
 
     def test_upgrade_runs_the_migration(self):
-        with open(UPGRADE_MAIN) as f:
+        with open(UPGRADE_MIGRATIONS) as f:
             assert "convert_backup_schedule_retention.yml" in f.read()
         with open(MIGRATION) as f:
             text = f.read()

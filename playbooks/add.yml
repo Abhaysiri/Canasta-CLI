@@ -1,8 +1,6 @@
 ---
 # canasta add - Add a wiki to an existing Canasta instance.
-# wikis.yaml is updated AFTER successful install. A gitops-managed
-# Kubernetes instance is staged in its gitops repo instead of being
-# redeployed.
+# wikis.yaml is updated AFTER successful install.
 
 - name: Resolve instance
   ansible.builtin.include_tasks: >-
@@ -17,7 +15,6 @@
     state: current
     instance_id: "{{ instance_id }}"
     instance_path: "{{ instance_path }}"
-  when: not (instance_is_k8s | bool)
 
 - name: Check the input files are on the controller
   ansible.builtin.include_tasks: >-
@@ -197,10 +194,8 @@
 
 # Per-wiki public_assets subdir (logos/favicon). Canasta serves
 # /public_assets/* by rewriting to public_assets/<wiki-id>/, so the
-# added wiki needs its own dir. Created here so it exists in the
-# instance dir for the K8s user-dir sync to mirror and for gitops to
-# track (stage_new_wiki.yml stages public_assets/<id>). The .gitkeep
-# keeps the otherwise-empty dir under git.
+# added wiki needs its own dir. The .gitkeep keeps the otherwise-empty
+# dir under git so gitops tracks it.
 - name: Create per-wiki public_assets directory
   ansible.builtin.file:
     path: "{{ instance_path }}/public_assets/{{ wiki }}"
@@ -236,12 +231,12 @@
 
     - name: Find where database administration runs
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/db_admin.yml
+        {{ canasta_root }}/roles/compose/tasks/db_admin.yml
       when: not (skip_install | default(false) | bool)
 
     - name: List the databases that exist before the add
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/exec.yml
+        {{ canasta_root }}/roles/compose/tasks/exec.yml
       vars:
         exec_service: "{{ _db_admin_service }}"
         exec_dotenv: "{{ _db_admin_dotenv }}"
@@ -357,7 +352,7 @@
 
         - name: Clean up install temp directory
           ansible.builtin.include_tasks: >-
-            {{ canasta_root }}/roles/orchestrator/tasks/exec.yml
+            {{ canasta_root }}/roles/compose/tasks/exec.yml
           vars:
             exec_service: web
             exec_command: "rm -rf /tmp/canasta-install/"
@@ -394,12 +389,12 @@
       block:
         - name: Find where database administration runs for cleanup
           ansible.builtin.include_tasks: >-
-            {{ canasta_root }}/roles/orchestrator/tasks/db_admin.yml
+            {{ canasta_root }}/roles/compose/tasks/db_admin.yml
           when: _add_created_dbs | length > 0
 
         - name: Drop the new wiki's databases
           ansible.builtin.include_tasks: >-
-            {{ canasta_root }}/roles/orchestrator/tasks/exec.yml
+            {{ canasta_root }}/roles/compose/tasks/exec.yml
           vars:
             exec_service: "{{ _db_admin_service }}"
             exec_dotenv: "{{ _db_admin_dotenv }}"
@@ -440,8 +435,8 @@
     wiki_path: "{{ _add_path }}"
     site_name: "{{ site_name | default('') }}"
 
-# Declared before the restart, whose start gives MediaWiki's database
-# account access to them.
+# Declared before the converge, which gives MediaWiki's database account
+# access to them.
 - name: Declare the imported extra databases for the wiki
   canasta_wikis_yaml:
     instance_path: "{{ instance_path }}"
@@ -452,43 +447,11 @@
 
 - name: Regenerate Caddyfile
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: update_config.yml
 
-# Intrinsically K8s: the served domains live in values.yaml (Compose
-# routes new wikis via the Caddyfile regenerated above). No Compose
-# equivalent to dispatch to; kept here by design.
-- name: Update Kubernetes values.yaml domains list
-  when: instance_is_k8s | bool
-  block:
-    - name: Read current values.yaml
-      ansible.builtin.slurp:
-        src: "{{ instance_path }}/values.yaml"
-      register: _add_values_raw
-
-    - name: Parse current domains
-      ansible.builtin.set_fact:
-        _add_current_values: "{{ _add_values_raw.content | b64decode | from_yaml }}"
-
-    - name: Add domain if not already present
-      ansible.builtin.set_fact:
-        _add_new_domains: >-
-          {{ (_add_current_values.domains | default([])) | union([_add_domain | trim | regex_replace(':[0-9]+$', '')]) }}
-
-    - name: Update values.yaml with new domains list
-      ansible.builtin.copy:
-        content: "{{ _add_current_values | combine({'domains': _add_new_domains}) | to_nice_yaml(indent=2) }}"
-        dest: "{{ instance_path }}/values.yaml"
-        mode: "0644"
-      when: _add_new_domains | length > (_add_current_values.domains | default([]) | length)
-
-    - name: Sync updated config to ConfigMaps
-      ansible.builtin.include_role:
-        name: orchestrator
-        tasks_from: k8s_sync_config.yml
-
-# A fingerprint left under this ID by an earlier wiki would make the restart
-# skip update.php for the new one.
+# A fingerprint left under this ID by an earlier wiki would make the next
+# start skip update.php for the new one.
 - name: Remove any update.php fingerprint for the wiki ID
   ansible.builtin.include_role:
     name: mediawiki
@@ -496,38 +459,28 @@
   vars:
     update_fingerprint_wiki: "{{ wiki }}"
 
-# Argo CD deploys a gitops-managed Kubernetes instance from its repo and
-# self-heals back to it, so a direct deploy would be reverted until the
-# staged changes are pushed. The new wiki's database is already in place;
-# its configuration is staged only, and the web pods' startup runs
-# update.php for it once the sync rolls them.
-- name: Check whether the instance is gitops-managed
-  ansible.builtin.stat:
-    path: "{{ instance_path }}/.gitops-host"
-  register: _add_gitops_marker
-
-- name: Decide whether add only stages the wiki for a gitops push
-  ansible.builtin.set_fact:
-    _add_stage_only: >-
-      {{ (instance_is_k8s | bool) and _add_gitops_marker.stat.exists }}
-
-- name: Restart instance
+- name: Apply the new wiki to the running instance
   ansible.builtin.include_role:
     name: instance_lifecycle
-    tasks_from: restart.yml
-  when: not (_add_stage_only | default(false) | bool)
+    tasks_from: apply_wiki_change.yml
 
-# After the restart, which loads the new wiki and gives MediaWiki's database
-# account access to its extra databases.
-- name: Run update.php for the imported wiki
+# After the converge, which gives MediaWiki's database account access to the
+# wiki's extra databases.
+- name: Run update.php for the new wiki
   ansible.builtin.include_role:
     name: mediawiki
     tasks_from: run_update_php.yml
   vars:
     update_php_wikis: ["{{ wiki }}"]
-  when:
-    - database is defined and database != ''
-    - not (_add_stage_only | default(false) | bool)
+
+# Pages cached for the wiki's URL before it existed belong to whatever
+# answered there then.
+- name: Clear the Varnish cache for the new wiki's host
+  ansible.builtin.include_role:
+    name: compose
+    tasks_from: varnish_ban.yml
+  vars:
+    varnish_ban_host: "{{ _add_domain | trim }}"
 
 # Stage the new wiki's gitops-tracked files (per-wiki settings,
 # public_assets, and the farm template). 'gitops init' captures wikis
@@ -539,7 +492,6 @@
     {{ canasta_root }}/roles/gitops/tasks/stage_new_wiki.yml
   vars:
     new_wiki_id: "{{ wiki }}"
-    new_wiki_report: "{{ not (_add_stage_only | default(false) | bool) }}"
 
 - name: Report wiki added
   ansible.builtin.debug:
@@ -550,14 +502,3 @@
       {% if _rx_timed_out | default(false) | bool %}Its schema update had not
       finished when the wait ended.{% else %}Its schema was updated.{% endif %}{%
       endif %}
-  when: not (_add_stage_only | default(false) | bool)
-
-- name: Report the wiki staged for a gitops push
-  ansible.builtin.debug:
-    msg: >-
-      Wiki '{{ wiki }}' is set up in the database{% if _add_extra_dbs | default([]) %},
-      with extra database(s) {{ _add_extra_dbs | join(', ') }} imported and
-      declared,{% endif %} and staged in its gitops repo but not deployed.
-      Run 'canasta gitops push -i {{ instance_id }}', then
-      'canasta gitops sync -i {{ instance_id }}', to deploy it.
-  when: _add_stage_only | default(false) | bool

@@ -35,8 +35,14 @@
 - name: Read the plain web keys
   ansible.builtin.include_tasks: _read_web_env_keys.yml
 
+# Include vars, not facts: a fact would outlive the loop, and a config
+# unset later in the same play, as in an upgrade migration, would validate
+# its keys against the leftover value as if setting them.
 - name: Validate, apply side effects, and set each key
   ansible.builtin.include_tasks: _set_single.yml
+  vars:
+    _config_key: "{{ _setting.split('=', 1)[0] }}"
+    _config_value: "{{ _setting.split('=', 1)[1] }}"
   loop: "{{ _config_settings }}"
   loop_control:
     loop_var: _setting
@@ -83,11 +89,9 @@
     path: "{{ instance_path }}/.gitops-host"
   register: _config_gitops_stat
 
-# The orchestrator owns the compose-vs-K8s decision (K8s gitops uses a
-# different layout, values.template.yaml, not vars.yaml); dispatch.
 - name: Update gitops vars for changed keys
   ansible.builtin.include_tasks: >-
-    {{ canasta_root }}/roles/orchestrator/tasks/config_update_gitops_vars.yml
+    {{ canasta_root }}/roles/config/tasks/_update_gitops_vars.yml
   when: _config_gitops_stat.stat.exists | default(false)
 
 - name: Stage the plain web key list
@@ -102,6 +106,6 @@
 
 - name: Regenerate Caddyfile after config change
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: update_config.yml
   when: not (_config_pre_edge | default(false) | bool)

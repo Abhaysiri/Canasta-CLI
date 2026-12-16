@@ -16,7 +16,7 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
-PREFLIGHT = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks", "create_preflight.yml")
+PREFLIGHT = os.path.join(REPO_ROOT, "roles", "compose", "tasks", "create_preflight.yml")
 UPGRADE = os.path.join(REPO_ROOT, "playbooks", "upgrade.yml")
 
 
@@ -69,12 +69,10 @@ def test_upgrade_moves_hosts_before_instances_upgrade():
     assert move["ansible.builtin.include_tasks"] == "_edge_convert_host.yml"
 
 
-def test_compose_instances_get_the_snippet_file_without_clobbering():
-    with open(os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks", "init_config.yml")) as f:
+def test_instances_get_the_snippet_file_without_clobbering():
+    with open(os.path.join(REPO_ROOT, "roles", "compose", "tasks", "init_config.yml")) as f:
         top = yaml.safe_load(f)
-    compose = next(t for t in top if t.get("name") == "Compose-specific init")
-    assert compose["when"] == "not (instance_is_k8s | bool)"
-    tasks = {t.get("name"): t for t in compose["block"]}
+    tasks = {t.get("name"): t for t in top}
     copy = tasks["Create haproxy-backend.cfg from template (no-clobber)"]["ansible.builtin.copy"]
     assert copy["dest"] == "{{ instance_path }}/config/haproxy-backend.cfg"
     assert copy["force"] is False

@@ -1,6 +1,6 @@
 ---
 # Export one database as a SQL dump on the host.
-# Input: instance_path, instance_orchestrator, export_db (database name),
+# Input: instance_path, export_db (database name),
 #        export_dest (host path), export_gzip (bool)
 #
 # The dump names no database (no CREATE DATABASE / USE), so it can be
@@ -9,7 +9,7 @@
 # for an external database.
 
 - name: Find where database administration runs
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/db_admin.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/db_admin.yml"
 
 # Overlapping exports of one database would otherwise share a temp file in the
 # container, and one run's rm or gzip would take the other's dump.
@@ -23,7 +23,7 @@
 # appears in the dump process's argument list. The umask keeps the dump
 # owner-only; the copy out of the container carries that mode.
 - name: Dump database to temp file in container
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/exec.yml"
   vars:
     exec_service: "{{ _db_admin_service }}"
     exec_dotenv: "{{ _db_admin_dotenv }}"
@@ -35,14 +35,14 @@
       > {{ _export_tmp }}
 
 - name: Compress dump if gzip requested
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/exec.yml"
   vars:
     exec_service: "{{ _db_admin_service }}"
     exec_command: "gzip -f {{ _export_tmp }}"
   when: export_gzip | bool
 
-# kubectl cp writes the destination with the default umask rather than the
-# source's mode, but keeps the mode of a file that already exists.
+# Creating the file first fails early, with a clear message, when its
+# directory does not exist on the host.
 - name: Create the export file owner-only before copying into it
   ansible.builtin.file:
     path: "{{ export_dest }}"
@@ -59,11 +59,9 @@
       Check that its directory exists there.
   when: _export_touch.failed | default(false)
 
-# The orchestrator owns how a file is copied out of the container
-# (docker compose cp vs kubectl cp); dispatch.
 - name: Copy dump from the container to the host
   ansible.builtin.include_tasks: >-
-    {{ canasta_root }}/roles/orchestrator/tasks/copy_from_container.yml
+    {{ canasta_root }}/roles/compose/tasks/copy_from_container.yml
   vars:
     copy_service: "{{ _db_admin_service }}"
     copy_src: "{{ _export_tmp }}{{ (export_gzip | bool) | ternary('.gz', '') }}"
@@ -75,7 +73,7 @@
     mode: "0600"
 
 - name: Clean up temp files in container
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/exec.yml"
   vars:
     exec_service: "{{ _db_admin_service }}"
     exec_command: "rm -f {{ _export_tmp }} {{ _export_tmp }}.gz"

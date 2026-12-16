@@ -11,7 +11,7 @@ from _classifier import classifier as _load
 from _classifier import secret_key_regex as _secret_regex
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-from direct_commands._helpers import _is_secret_key  # noqa: E402
+from direct_commands._helpers import _is_secret_key
 
 
 # Genuine secrets — must ALL classify as secret (kept out of ConfigMaps/gitops).
@@ -60,7 +60,7 @@ def test_non_secrets_not_classified():
 
 def test_rclone_covered_but_smtp_excluded_in_backup_backends():
     cls = _load()
-    # RCLONE_ was the historical omission that broke restic rclone on K8s.
+    # restic's rclone backend reads RCLONE_* from backup-env.
     assert "RCLONE_" in cls["canasta_backup_backend_prefixes"]
     # SMTP is a secret but not a backup backend, so it stays out of backup-env.
     assert "SMTP_" not in cls["canasta_backup_backend_prefixes"]

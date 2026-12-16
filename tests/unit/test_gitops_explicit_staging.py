@@ -24,7 +24,7 @@ HELPER = os.path.join(TASKS_DIR, "_stage_tracked_paths.yml")
 GITIGNORE = os.path.join(REPO_ROOT, "roles", "gitops", "files", "gitignore.default")
 
 SITES = {
-    "init_compose.yml": "gitops_compose_tracked_paths",
+    "_init.yml": "gitops_tracked_paths",
 }
 
 # Files that hold secrets or host-local state and must never be staged by name.
@@ -115,7 +115,7 @@ class TestNoWholeTreeStaging:
 
 
 class TestPathLists:
-    @pytest.mark.parametrize("key", ["gitops_compose_tracked_paths"])
+    @pytest.mark.parametrize("key", ["gitops_tracked_paths"])
     def test_lists_exclude_secret_and_local_files(self, key):
         v = _load(VARS)
         assert not NEVER_STAGED & set(v[key]), key
@@ -128,13 +128,13 @@ class TestPathLists:
                          "wikis.yaml.template", "my.cnf.template",
                          "media-hosts.yaml.template",
                          "docker-compose.override.yml"} \
-            <= set(v["gitops_compose_tracked_paths"])
+            <= set(v["gitops_tracked_paths"])
 
 
 class TestComposeInitGuard:
     def test_gitcrypt_check_between_staging_and_commit(self):
         names = []
-        for t in _walk(flow_tasks("init_compose.yml")):
+        for t in _walk(flow_tasks("_init.yml")):
             if _include(t) in ("_stage_tracked_paths.yml",
                                "_check_gitcrypt_staged.yml"):
                 names.append(_include(t))
@@ -184,7 +184,7 @@ class TestHelperBehavior:
         self._write(repo, "stray.sql")
         self._write(repo, "Dockerfile.custom", "changed\n")
 
-        paths = _load(VARS)["gitops_compose_tracked_paths"]
+        paths = _load(VARS)["gitops_tracked_paths"]
         subprocess.run(["sh", "-c", _render_helper(paths)], cwd=repo,
                        check=True, capture_output=True, text=True)
 
@@ -202,6 +202,6 @@ class TestHelperBehavior:
         repo = str(tmp_path)
         self._git(repo, "init", "-q", "-b", "main")
         self._write(repo, "stray.txt")
-        subprocess.run(["sh", "-c", _render_helper(["config", "values.yaml"])],
+        subprocess.run(["sh", "-c", _render_helper(["config", "env.template"])],
                        cwd=repo, check=True, capture_output=True, text=True)
         assert self._git(repo, "diff", "--cached", "--name-only") == ""

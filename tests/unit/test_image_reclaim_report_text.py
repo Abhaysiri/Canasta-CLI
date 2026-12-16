@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-TASKS_DIR = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+TASKS_DIR = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 RECLAIM_FILES = [os.path.join(TASKS_DIR, name) for name in (
     "image_reclaim.yml", "_image_reclaim_runtime.yml")]
 
@@ -132,27 +132,6 @@ class TestRenderedReportText:
             "Docker: removed 0 Canasta tag(s) and 0 unused built image(s) "
             "(kept built images: an instance compose project could not be "
             "read); no dangling layers")
-
-    def test_containerd_report_reads_as_one_sentence(self):
-        msg = _debug_messages()["Report containerd reclaim"]
-        out = _render(
-            msg,
-            _reclaim_crictl_removed={"results": [
-                {"rc": 0}, {"rc": 0}, {"rc": 1},
-            ]},
-        )
-        assert out == "containerd: 2 image(s) removed."
-
-    def test_containerd_failure_report_reads_as_one_sentence(self):
-        msg = _debug_messages()["Report a containerd reclaim that could not run"]
-        out = _render(
-            msg,
-            _reclaim_crictl_candidates={
-                "rc": 1, "stderr_lines": ["connection refused"]},
-        )
-        assert out == (
-            "containerd reclaim failed (rc=1); no images were removed. "
-            "connection refused")
 
 
 class TestBuildCache:

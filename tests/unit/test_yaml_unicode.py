@@ -51,7 +51,7 @@ def test_config_set_domain_preserves_wiki_name(tmp_path, monkeypatch, name):
 
     monkeypatch.setattr(_config_play, "_instance", instance)
     _, _, inst = _config_play._set(tmp_path, "MW_SITE_FQDN=example.org",
-                                  k8s=False, gitops=False, running=False)
+                                  gitops=False, running=False)
     content = (inst / "config" / "wikis.yaml").read_text(encoding="utf-8")
     assert name in content
     assert yaml.safe_load(content)["wikis"] == [
@@ -68,16 +68,14 @@ def test_sidecar_migration_preserves_unicode(tmp_path):
         "web": {"environment": {"LABEL": "مثال 中文"}},
     }}, allow_unicode=True), encoding="utf-8")
     result, failed, msg = run_module_with_params(canasta_sidecar_migrate, {
-        "instance_path": str(tmp_path), "orchestrator": "compose", "dry_run": False})
+        "instance_path": str(tmp_path), "dry_run": False})
     assert not failed, msg
     assert result["migrated"] == ["helper"]
     assert "مثال 中文" in (tmp_path / "config" / "sidecars.yaml").read_text(encoding="utf-8")
     assert "مثال 中文" in override.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("orchestrator,filename", [
-    ("compose", "docker-compose.sidecars.yml"), ("k8s", "values-sidecars.yaml")])
-def test_sidecar_render_preserves_unicode(tmp_path, orchestrator, filename):
+def test_sidecar_render_preserves_unicode(tmp_path):
     import canasta_render_sidecars
     from _classifier import secret_key_regex
     from mock_ansible import run_module_with_params
@@ -87,13 +85,11 @@ def test_sidecar_render_preserves_unicode(tmp_path, orchestrator, filename):
         {"name": "helper", "image": "example:1", "env": {"LABEL": "مثال 中文"}},
     ]}, allow_unicode=True), encoding="utf-8")
     result, failed, msg = run_module_with_params(canasta_render_sidecars, {
-        "instance_path": str(tmp_path), "orchestrator": orchestrator,
-        "secret_key_regex": secret_key_regex()})
+        "instance_path": str(tmp_path), "secret_key_regex": secret_key_regex()})
     assert not failed, msg
-    content = (tmp_path / filename).read_text(encoding="utf-8")
+    content = (tmp_path / "docker-compose.sidecars.yml").read_text(encoding="utf-8")
     assert "مثال 中文" in content
     result, failed, msg = run_module_with_params(canasta_render_sidecars, {
-        "instance_path": str(tmp_path), "orchestrator": orchestrator,
-        "secret_key_regex": secret_key_regex()})
+        "instance_path": str(tmp_path), "secret_key_regex": secret_key_regex()})
     assert not failed, msg
     assert not result["changed"]

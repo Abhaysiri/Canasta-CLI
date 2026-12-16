@@ -19,17 +19,15 @@
 # they are removed whether or not the snapshot succeeds.
 - name: Dump databases and take the snapshot
   block:
-    # The orchestrator owns how DB dumps are staged into the snapshot:
-    # Compose dumps into the live web container's bind-mounted
-    # /mediawiki/config/backup; K8s does it in the restic Job's init
-    # container instead (a no-op here). Dispatch unconditionally.
+    # The dumps go into the live web container's bind-mounted
+    # /mediawiki/config/backup, which the snapshot includes.
     - name: Report the database-dump phase
       ansible.builtin.debug:
         msg: "Dumping databases into the snapshot..."
 
     - name: Stage database dumps for backup
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/backup_stage_db_dumps.yml
+        {{ canasta_root }}/roles/compose/tasks/backup_stage_db_dumps.yml
 
     - name: Get hostname for tag
       ansible.builtin.include_tasks: _tag_hostname.yml
@@ -86,7 +84,7 @@
 
     - name: Discover custom Docker build inputs
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/backup_discover_build_paths.yml
+        {{ canasta_root }}/roles/compose/tasks/backup_discover_build_paths.yml
 
     - name: Add custom build inputs to staging
       ansible.builtin.set_fact:
@@ -100,7 +98,7 @@
     # stable host restores incremental backups and correct retention grouping.
     - name: Create backup snapshot
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/run_backup.yml
+        {{ canasta_root }}/roles/compose/tasks/run_backup.yml
       vars:
         backup_args:
           - "--host"
@@ -117,7 +115,7 @@
   always:
     - name: Clean up backup staging directory
       ansible.builtin.include_tasks: >-
-        {{ canasta_root }}/roles/orchestrator/tasks/backup_cleanup_db_dumps.yml
+        {{ canasta_root }}/roles/compose/tasks/backup_cleanup_db_dumps.yml
 
 # Non-zero, so a scheduled `create && purge` skips retention and a partial
 # snapshot can never cause a complete one to be pruned.

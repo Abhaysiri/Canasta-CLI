@@ -1,0 +1,46 @@
+---
+# Compare a rebuilt-from-source custom image with the running one. The
+# locally built image is used directly.
+#
+# Sets _upgrade_rebuilt_image_changed: whether the running web containers run
+# something other than the rebuilt image. A rebuild of unchanged source yields
+# the same image, and restarting for it is a needless outage. The comparison is
+# against what runs, not against the image before the build: an instance
+# still running canasta:local moves to its own tag in this upgrade.
+# When nothing can be compared (no running web container, or no image
+# reference read back), the image counts as changed.
+# Input: instance_id, instance_path, _built_image
+
+- name: Read the image IDs the web containers run
+  ansible.builtin.shell:
+    cmd: >-
+      ids=$({{ inspect_command | default('docker') }} ps -q
+      --filter label=com.docker.compose.project={{ instance_path | basename | lower }}
+      --filter label=com.docker.compose.service=web);
+      [ -z "$ids" ] || {{ inspect_command | default('docker') }}
+      inspect --format {% raw %}'{{.Image}}'{% endraw %} $ids
+  register: _upgrade_running_compose
+  changed_when: false
+  failed_when: false
+
+- name: Read the rebuilt image ID
+  ansible.builtin.command:
+    cmd: >-
+      {{ inspect_command | default('docker') }} image inspect
+      --format {% raw %}'{{.Id}}'{% endraw %} {{ _built_image }}
+  register: _upgrade_built_id
+  changed_when: false
+  failed_when: false
+
+- name: Collect the rebuilt and running image IDs
+  ansible.builtin.set_fact:
+    _upgrade_rebuilt_ref: "{{ _upgrade_built_id.stdout | default('') | trim }}"
+    _upgrade_running_refs: "{{ (_upgrade_running_compose.stdout | default('')).split() }}"
+
+- name: Decide whether the rebuilt image differs from the running one
+  ansible.builtin.set_fact:
+    _upgrade_rebuilt_image_changed: >-
+      {{ _upgrade_rebuilt_ref == ''
+         or (_upgrade_running_refs | length) == 0
+         or (_upgrade_running_refs | reject('equalto', _upgrade_rebuilt_ref)
+             | list | length) > 0 }}

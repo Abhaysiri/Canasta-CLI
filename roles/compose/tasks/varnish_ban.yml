@@ -1,0 +1,42 @@
+---
+# Invalidate what Varnish has cached, so pages rendered before a
+# configuration change stop being served. A ban is lazy: each object is
+# fetched again on its next request, with no restart and no outage.
+#
+# Input: instance_path, instance_id
+# Optional: varnish_ban_host - ban only requests for this host[:port], as a
+#   wiki's URL in wikis.yaml names it; anything that is not a plain host
+#   name bans everything instead.
+
+- name: Read the Varnish flag for the cache ban
+  canasta_env:
+    path: "{{ instance_path }}/.env"
+    state: read
+    key: CANASTA_ENABLE_VARNISH
+  register: _ban_varnish_flag
+
+- name: Decide whether Varnish is in use
+  ansible.builtin.set_fact:
+    _ban_varnish_enabled: >-
+      {{ _ban_varnish_flag.value | default('true', true) | lower == 'true' }}
+
+- name: Ban what Varnish has cached
+  block:
+    - name: Ban the cached objects
+      ansible.builtin.include_tasks: exec.yml
+      vars:
+        exec_service: varnish
+        exec_command: >-
+          {% if varnish_ban_host | default('') is match('^[A-Za-z0-9.-]+(:[0-9]+)?$') -%}
+          varnishadm 'ban req.http.host == "{{ varnish_ban_host }}"'
+          {%- else -%}
+          varnishadm 'ban req.url ~ .'
+          {%- endif %}
+      when: _ban_varnish_enabled | bool
+  rescue:
+    - name: Warn that the Varnish cache was not cleared
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not clear the Varnish cache, so pages it cached
+          before this change may be served until they expire.
+          'canasta restart -i {{ instance_id }}' clears it.

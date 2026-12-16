@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from direct_commands import doctor  # noqa: E402
+from direct_commands import doctor
 
 
 NOW = datetime.datetime(2026, 7, 31, tzinfo=datetime.timezone.utc)
@@ -15,25 +15,19 @@ D = doctor._helpers._SENTINEL
 
 LE = "C=US, O=Let's Encrypt, CN=R11"
 STAGING = "C=US, O=(STAGING) Let's Encrypt, CN=(STAGING) Artificial Amaranth YE1"
-CADDY_LOCAL = "CN=Caddy Local Authority - ECC Intermediate"
-TRAEFIK = "CN=TRAEFIK DEFAULT CERT"
+EDGE_CA = "CN=Canasta edge CA"
 SELF = "CN=wiki.example.org"
 
 
-def _probe(issuer, subject, name="wiki.example.org", tls_internal="",
-           values=None):
-    values_seg = "" if values is None else "%sVALUES:\n%s" % (D, values)
-    return (
-        "%sTLSINTERNAL:%s\n%s"
-        "%sNAME:%s\nsubject=%s\nissuer=%s\nnotAfter=%s\n"
-        % (D, tls_internal, values_seg, D, name, subject, issuer, LATER))
+def _probe(issuer, subject, name="wiki.example.org"):
+    return ("%sNAME:%s\nsubject=%s\nissuer=%s\nnotAfter=%s\n"
+            % (D, name, subject, issuer, LATER))
 
 
-def _report(stdout, k8s=False):
+def _report(stdout, internal_names=None):
     return "\n".join(doctor._origin_tls_lines_from_entries(
         "site", doctor._parse_origin_tls(stdout), NOW,
-        tls_internal=doctor._parse_tls_internal(stdout), k8s=k8s,
-        cert_manager=doctor._parse_cert_manager(stdout) if k8s else None))
+        internal_names=internal_names))
 
 
 class TestProbe:
@@ -50,10 +44,11 @@ class TestSelfSigned:
         out = _report(_probe(SELF, SELF))
         assert "WARN — self-signed certificate" in out
         assert "OK" not in out
-        assert "Caddyfile.site" in out
+        assert "TLS_CERT" in out
 
     def test_self_signed_on_a_local_name_is_exempt(self):
-        out = _report(_probe(TRAEFIK, TRAEFIK, name="wiki.localhost"))
+        out = _report(_probe(
+            "CN=wiki.localhost", "CN=wiki.localhost", name="wiki.localhost"))
         assert "WARN" not in out
 
 
@@ -69,7 +64,7 @@ class TestUnchanged:
         assert "self-signed" not in out
 
     def test_tls_internal_stays_ok(self):
-        out = _report(_probe(
-            CADDY_LOCAL, "", tls_internal="/srv/site/config/Caddyfile.site"))
-        assert "'tls internal' is configured" in out
+        out = _report(_probe(EDGE_CA, ""),
+                      {"wiki.example.org": "TLS_MODE=internal"})
+        assert "TLS_MODE=internal is configured" in out
         assert "WARN" not in out

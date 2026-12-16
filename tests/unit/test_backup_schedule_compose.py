@@ -13,7 +13,7 @@ command accepts. A flag purge does not know kills the scheduled job at
 argument parsing, on every run, producing no output at all — the backup
 simply stops happening.
 
-Pure YAML-structure parsing, mirroring test_backup_schedule_k8s.py.
+Pure YAML-structure parsing.
 """
 
 import os
@@ -25,7 +25,7 @@ REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 # schedule set and the restore / gitops-pull rematerialize); schedule set
 # itself just persists config/backup-schedule.yml and includes apply.
 SCHEDULE_SET = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "backup_schedule_apply.yml",
+    REPO_ROOT, "roles", "compose", "tasks", "backup_schedule_apply.yml",
 )
 # The CLI flags are collected in the backup role's schedule_set entry,
 # which then hands the policy to the shared apply task.
@@ -120,9 +120,7 @@ class TestComposeSchedulePurgeFlag:
 
 
 def _compose_tasks():
-    """Every task in schedule_set.yml. Scheduling is now orchestrator-
-    agnostic host-crontab logic (no Compose/K8s branch), so this is just
-    the whole file."""
+    """Every task in schedule_set.yml."""
     with open(SCHEDULE_SET) as f:
         tasks = yaml.safe_load(f)
     return list(_walk_tasks(tasks))
@@ -209,15 +207,15 @@ def _inc(t):
 class TestSchedulePersistence:
     """The schedule is durable instance state: set persists
     config/backup-schedule.yml then applies; remove drops it then unapplies;
-    restore and gitops pull re-materialize the crontab from the file."""
+    a restore re-materializes the crontab from the file."""
 
     ROLES = os.path.join(REPO_ROOT, "roles")
-    SET = os.path.join(ROLES, "orchestrator", "tasks", "backup_schedule_set.yml")
-    REMOVE = os.path.join(ROLES, "orchestrator", "tasks", "backup_schedule_remove.yml")
+    SET = os.path.join(ROLES, "compose", "tasks", "backup_schedule_set.yml")
+    REMOVE = os.path.join(ROLES, "compose", "tasks", "backup_schedule_remove.yml")
     REMAT = os.path.join(
-        ROLES, "orchestrator", "tasks", "backup_schedule_rematerialize.yml")
+        ROLES, "compose", "tasks", "backup_schedule_rematerialize.yml")
     RESTORE = os.path.join(ROLES, "backup", "tasks", "restore.yml")
-    PULL_COMPOSE = os.path.join(ROLES, "gitops", "tasks", "pull_compose.yml")
+    PULL_COMPOSE = os.path.join(ROLES, "gitops", "tasks", "_pull.yml")
 
     def test_set_persists_file_then_applies(self):
         tasks = _tasks_of(self.SET)
@@ -254,12 +252,10 @@ class TestSchedulePersistence:
                    for t in _tasks_of(finish)), \
             "restore must re-materialize the schedule from restored state"
 
-    def test_gitops_pull_compose_rematerializes_when_schedule_changed(self):
-        remat = [t for t in _tasks_of(self.PULL_COMPOSE)
-                 if "backup_schedule_rematerialize.yml" in _inc(t)]
-        assert remat, "pull_compose must re-materialize the schedule"
-        assert "config/backup-schedule.yml" in str(remat[0].get("when")), \
-            "rematerialize must be gated on the schedule file changing"
+    def test_gitops_pull_leaves_the_schedule_to_each_host(self):
+        assert not [t for t in _tasks_of(self.PULL_COMPOSE)
+                    if "backup_schedule_rematerialize.yml" in _inc(t)], \
+            "each host keeps its own schedule, so a pull must not install one"
 
 
 def _cron_command_template():

@@ -20,9 +20,9 @@ import canasta_wikis_yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 STAGE = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "backup_stage_db_dumps.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "backup_stage_db_dumps.yml")
 RESTORE = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "restore_instance.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "restore_instance.yml")
 SEARCH_ROOTS = ["roles", "playbooks", "direct_commands"]
 
 
@@ -131,7 +131,7 @@ class TestDbGroups:
 
 class TestComposeDump:
     def test_group_is_one_invocation(self):
-        dump = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        dump = _by_name(STAGE, "Dump each wiki's database group")
         assert dump is not None
         cmd = dump["vars"]["dump_command"]
         # The first attempt passes the whole group to one mariadb-dump call;
@@ -144,12 +144,12 @@ class TestComposeDump:
     def test_dump_file_is_named_for_the_wiki(self):
         # Single-wiki restore (-w) looks for db_<wiki>.sql, so the group's
         # file keeps the wiki's name even when it holds several databases.
-        dump = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        dump = _by_name(STAGE, "Dump each wiki's database group")
         assert "'/config/backup/db_' ~ item.wiki ~ '.sql'" in \
             dump["vars"]["dump_command"]
 
     def test_loop_is_over_groups(self):
-        dump = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        dump = _by_name(STAGE, "Dump each wiki's database group")
         assert dump["loop"] == "{{ _backup_wikis.db_groups }}"
 
 
@@ -239,7 +239,7 @@ class TestPasswordsStayOffTheCommandLine:
             assert not pattern.search(good), good
 
     def test_compose_dump_reads_the_environment(self):
-        dump = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        dump = _by_name(STAGE, "Dump each wiki's database group")
         assert "{{ _db_admin_pwd }}" in dump["vars"]["dump_command"]
 
     def test_restore_import_reads_the_environment(self):
@@ -247,7 +247,7 @@ class TestPasswordsStayOffTheCommandLine:
         assert "{{ _db_admin_pwd }}" in task["vars"]["rx_cmd"]
 
     def test_the_admin_login_names_no_password(self):
-        with open(os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+        with open(os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                                "db_admin.yml")) as f:
             facts = yaml.safe_load(f)[1]["ansible.builtin.set_fact"]
         assert 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD"' in facts["_db_admin_pwd"]

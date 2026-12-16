@@ -1,7 +1,7 @@
 """Docker mode cannot run a *local* `canasta install`.
 
-`canasta install` provisions host-level software (k3s as a systemd unit,
-the docker engine package, etc.), which cannot run from inside the
+`canasta install` provisions host-level software (the docker engine
+and podman packages, etc.), which cannot run from inside the
 canasta-ansible container: it has no systemd and no privilege over the
 host package manager. A *remote* install is fine — the playbook runs
 over SSH on the target named by -H/--host, or resolved from -i/--id via
@@ -29,8 +29,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
-import canasta  # noqa: E402
-from direct_commands import _helpers  # noqa: E402
+import canasta
+from direct_commands import _helpers
 
 REPO_ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
@@ -72,8 +72,7 @@ def registry(monkeypatch, tmp_path):
         conf = tmp_path / "conf.json"
         conf.write_text("{}")
         monkeypatch.setenv("CANASTA_RUN_MODE", mode)
-        monkeypatch.setattr(canasta, "get_config_file_path", lambda: str(conf))
-        monkeypatch.setattr(canasta, "get_config_dir", lambda: str(tmp_path))
+        monkeypatch.setenv("CANASTA_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(canasta.canasta_config, "read_config",
                             lambda d: {"Instances": instances})
     return _install
@@ -220,9 +219,7 @@ class TestThroughArgparse:
         config_dir = self._local_registry(instances or {})
         args = _parse(argv)
         monkeypatch.setenv("CANASTA_RUN_MODE", "docker")
-        monkeypatch.setattr(canasta, "get_config_file_path",
-                            lambda: os.path.join(config_dir, "conf.json"))
-        monkeypatch.setattr(canasta, "get_config_dir", lambda: config_dir)
+        monkeypatch.setenv("CANASTA_CONFIG_DIR", config_dir)
         return canasta.check_docker_mode_install_target(args)
 
     def test_pre_command_verbose_install_docker_is_refused(self, monkeypatch):
@@ -248,7 +245,7 @@ class TestThroughArgparse:
         local = {"id": "mysite", "path": "/srv/mysite",
                  "orchestrator": "compose"}
         with pytest.raises(SystemExit) as e:
-            self._guard_for(monkeypatch, ["install", "sops", "-imysite"],
+            self._guard_for(monkeypatch, ["install", "git-crypt", "-imysite"],
                             {"mysite": local})
         assert e.value.code == 1
 
@@ -298,13 +295,13 @@ class TestThroughRealMain:
     def test_attached_id_form_resolves_through_the_registry(self):
         local = {"id": "mysite", "path": "/srv/mysite",
                  "orchestrator": "compose"}
-        result = self._run(["install", "sops", "-imysite"],
+        result = self._run(["install", "git-crypt", "-imysite"],
                            instances={"mysite": local})
         assert result.returncode == 1
         assert "not supported in canasta-docker mode" in result.stderr
 
     def test_unknown_id_through_the_registry(self):
-        result = self._run(["install", "sops", "-i", "nosuch"])
+        result = self._run(["install", "git-crypt", "-i", "nosuch"])
         assert result.returncode == 1
         assert "'nosuch' is not registered" in result.stderr
 
@@ -328,7 +325,7 @@ class TestOneDefinitionOfLocal:
         assert not _helpers._is_localhost("127.0.0.1")
 
     def test_the_guard_does_not_carry_its_own_list(self):
-        with open(os.path.join(REPO_ROOT, "canasta.py")) as f:
+        with open(os.path.join(REPO_ROOT, "canasta_docker_mode.py")) as f:
             source = f.read()
         start = source.index("def check_docker_mode_install_target")
         end = source.index("def _refuse_local_docker_install")

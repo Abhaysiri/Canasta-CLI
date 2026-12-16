@@ -22,7 +22,7 @@ import pytest
 import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-PULL = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "pull_compose.yml")
+PULL = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "_pull.yml")
 FINGERPRINT = os.path.join(REPO_ROOT, "roles", "gitops", "tasks",
                            "_rendered_fingerprint.yml")
 GITIGNORE = os.path.join(REPO_ROOT, "roles", "gitops", "files", "gitignore.default")
@@ -102,7 +102,7 @@ class TestAppliedMarkerIsWrittenLast:
         applied = _index(tasks, _writes(".gitops-applied"), ".gitops-applied write")
         for fragment in ("_render_env.yml", "sync_compose_profiles.yml",
                          "_render_mycnf.yml", "_render_media_hosts.yml",
-                         "backup_schedule_rematerialize.yml"):
+                         "roles/schedule/tasks/sync.yml"):
             step = _index(tasks, _includes(fragment), fragment)
             assert step < applied, (
                 "%s must run before .gitops-applied is written; a failure "

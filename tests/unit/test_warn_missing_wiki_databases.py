@@ -12,14 +12,13 @@ import subprocess
 import sys
 
 import yaml
+from _reconcile_tasks import APPLY_CONFIG, reconcile_tasks
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
-WARN = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+WARN = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                     "warn_missing_wiki_databases.yml")
-PULL = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "pull_compose.yml")
-RECONCILE = os.path.join(REPO_ROOT, "roles", "instance_lifecycle", "tasks",
-                         "reconcile.yml")
+PULL = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "_pull.yml")
 
 FAKE_MARIADB = """#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_DIR/args"
@@ -40,7 +39,7 @@ def _run(tmp_path, dbs, fail=False):
     (inst / "config").mkdir(parents=True)
     (inst / "config" / "wikis.yaml").write_text(yaml.safe_dump(WIKIS))
 
-    stub = tmp_path / "root" / "roles" / "orchestrator" / "tasks"
+    stub = tmp_path / "root" / "roles" / "compose" / "tasks"
     stub.mkdir(parents=True)
     (stub / "db_admin.yml").write_text(yaml.safe_dump([{
         "ansible.builtin.set_fact": {
@@ -133,7 +132,7 @@ def _includes(path):
         tasks = yaml.safe_load(f)
     return [t for t in tasks
             if str(t.get("ansible.builtin.include_tasks", "")).strip().endswith(
-                "/roles/orchestrator/tasks/warn_missing_wiki_databases.yml")]
+                "/roles/compose/tasks/warn_missing_wiki_databases.yml")]
 
 
 def test_pull_runs_the_check_after_rendering():
@@ -145,10 +144,9 @@ def test_pull_runs_the_check_after_rendering():
     assert "when" not in check
 
 
-def test_reconcile_runs_the_check_on_compose_after_converging():
-    with open(RECONCILE) as f:
-        tasks = yaml.safe_load(f)
+def test_reconcile_runs_the_check_after_converging():
+    tasks = reconcile_tasks()
     names = [t.get("name") for t in tasks]
-    [check] = _includes(RECONCILE)
+    [check] = _includes(APPLY_CONFIG)
     assert names.index(check["name"]) > names.index("Converge containers (sync profiles + up -d)")
-    assert check["when"] == "not (instance_is_k8s | bool)"
+    assert "when" not in check

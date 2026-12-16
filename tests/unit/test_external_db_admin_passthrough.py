@@ -17,7 +17,7 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
-TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 
 ADMIN_PW = "adm'in$Pw=1 2"
 
@@ -40,7 +40,7 @@ def _instance(tmp_path, env_lines):
     return inst, fake
 
 
-def _play(tmp_path, inst, fake, tasks, k8s=False):
+def _play(tmp_path, inst, fake, tasks):
     out = tmp_path / "out.json"
     play = tmp_path / "play.yml"
     play.write_text(yaml.safe_dump([{
@@ -52,7 +52,6 @@ def _play(tmp_path, inst, fake, tasks, k8s=False):
             "instance_id": "site",
             "canasta_root": REPO_ROOT,
             "compose_command": str(fake),
-            "instance_is_k8s": k8s,
             "ansible_python_interpreter": sys.executable,
         },
         "tasks": tasks + [{"ansible.builtin.copy": {

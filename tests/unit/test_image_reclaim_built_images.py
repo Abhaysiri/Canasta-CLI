@@ -15,7 +15,7 @@ from ansible.template import Templar, trust_as_template
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 RECLAIM = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "_image_reclaim_runtime.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "_image_reclaim_runtime.yml")
 
 
 def _flatten(tasks):
@@ -139,7 +139,7 @@ class TestWiring:
     def test_only_instance_directories_present_on_the_host_are_used(self):
         fact = _task("Note the instance directories present here")[
             "ansible.builtin.set_fact"]["_reclaim_local_paths"]
-        stat_result = lambda path, isdir: {  # noqa: E731
+        stat_result = lambda path, isdir: {
             "stat": {"exists": isdir, "isdir": isdir} if isdir
             else {"exists": False},
             "_reclaim_dir": {"key": path, "value": {"path": path}},

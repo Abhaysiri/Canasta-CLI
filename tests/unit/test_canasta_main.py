@@ -6,8 +6,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-import canasta  # noqa: E402
-import direct_commands  # noqa: E402
+import canasta
+import direct_commands
 
 _REAL_ACQUIRE = canasta.acquire_instance_lock
 
@@ -72,21 +72,21 @@ def _run(monkeypatch, argv):
 class TestDirectDispatch:
     def test_direct_result_is_the_exit_code(self, harness, monkeypatch):
         harness.direct_result = 4
-        assert _run(monkeypatch, ["start", "-i", "mysite"]) == 4
-        assert [c[0] for c in harness.direct_calls] == ["start"]
+        assert _run(monkeypatch, ["stop", "-i", "mysite"]) == 4
+        assert [c[0] for c in harness.direct_calls] == ["stop"]
         assert harness.ansible_calls == []
 
     def test_fallback_reaches_ansible(self, harness, monkeypatch):
         harness.direct_result = direct_commands.FALLBACK
-        assert _run(monkeypatch, ["start", "-i", "mysite"]) == "exec"
-        assert [c[0] for c in harness.direct_calls] == ["start"]
-        assert [c[0] for c in harness.ansible_calls] == ["start"]
+        assert _run(monkeypatch, ["stop", "-i", "mysite"]) == "exec"
+        assert [c[0] for c in harness.direct_calls] == ["stop"]
+        assert [c[0] for c in harness.ansible_calls] == ["stop"]
 
     def test_force_ansible_skips_fast_path(self, harness, monkeypatch):
         monkeypatch.setenv("CANASTA_FORCE_ANSIBLE", "1")
-        assert _run(monkeypatch, ["start", "-i", "mysite"]) == "exec"
+        assert _run(monkeypatch, ["stop", "-i", "mysite"]) == "exec"
         assert harness.direct_calls == []
-        assert [c[0] for c in harness.ansible_calls] == ["start"]
+        assert [c[0] for c in harness.ansible_calls] == ["stop"]
 
     def test_force_ansible_ignored_for_direct_only(self, harness, monkeypatch):
         monkeypatch.setenv("CANASTA_FORCE_ANSIBLE", "1")
@@ -212,15 +212,6 @@ class TestConfirmationPrompt:
         assert _run(monkeypatch, ["delete", "-i", "mysite", "--yes"]) == "exec"
 
 
-class TestOrchestratorNormalization:
-    def test_compose_left_alone(self, harness, monkeypatch):
-        assert _run(monkeypatch, [
-            "create", "-i", "mysite", "-w", "main", "-n", "example.com",
-            "-o", "compose",
-        ]) == "exec"
-        assert harness.ansible_calls[0][1].orchestrator == "compose"
-
-
 class TestGlobalFlagIsolation:
     """The global --verbose flag only consumes from before the command,
     so a post-command -v (e.g. 'php -v' in passthrough args) isn't
@@ -340,7 +331,7 @@ class TestUpgradeSelfUpdate:
     def test_the_docker_step_only_checks_and_backs_up(
             self, harness, monkeypatch, passed, code):
         # canasta-docker sets CANASTA_MAJOR_STEP and moves the CLI itself.
-        monkeypatch.setenv("CANASTA_MAJOR_STEP", "5")
+        monkeypatch.setenv("CANASTA_MAJOR_STEP", "6")
         steps = []
         monkeypatch.setattr(canasta, "self_update_cli",
                             lambda **kw: steps.append("self-update"))
@@ -348,7 +339,7 @@ class TestUpgradeSelfUpdate:
             canasta, "before_major_upgrade",
             lambda pb, name, args, data, major: steps.append(major) or passed)
         assert _run(monkeypatch, ["upgrade", "--allow-major"]) == code
-        assert steps == [5]
+        assert steps == [6]
 
     def test_the_run_after_a_native_step_goes_on_to_the_new_major(
             self, harness, monkeypatch):
@@ -366,11 +357,11 @@ class TestUpgradeSelfUpdate:
         assert steps == [("self-update", True)]
 
     @pytest.mark.parametrize("value,target", [
-        ("", None), ("1", None), ("4", None), ("5", 5), ("five", None),
+        ("", None), ("1", None), ("5", None), ("6", 6), ("six", None),
     ])
     def test_only_a_higher_major_is_the_wrappers_target(
             self, monkeypatch, value, target):
         monkeypatch.setenv("CANASTA_MAJOR_STEP", value)
         with open(os.path.join(canasta.SCRIPT_DIR, "VERSION")) as f:
-            assert f.read().startswith("4.")
+            assert f.read().startswith("5.")
         assert canasta._wrapper_target_major() == target

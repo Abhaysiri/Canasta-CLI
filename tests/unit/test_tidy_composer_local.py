@@ -221,8 +221,8 @@ def _canasta_root(tmp_path):
     root = tmp_path / "canasta"
     if root.exists():
         return str(root)
-    (root / "roles" / "orchestrator" / "tasks").mkdir(parents=True)
-    (root / "roles" / "orchestrator" / "tasks" / "exec.yml").write_text(STUB_EXEC)
+    (root / "roles" / "compose" / "tasks").mkdir(parents=True)
+    (root / "roles" / "compose" / "tasks" / "exec.yml").write_text(STUB_EXEC)
     (root / "roles" / "upgrade").mkdir()
     os.symlink(os.path.join(REPO_ROOT, "roles", "upgrade", "files"),
                root / "roles" / "upgrade" / "files")
@@ -239,7 +239,7 @@ def _run_tidy(tmp_path, inst, mw, running=True):
         "connection": "local",
         "gather_facts": False,
         "vars": {"instance_path": inst, "instance_id": "demo",
-                 "instance_orchestrator": "compose", "_was_running": running,
+                 "_was_running": running,
                  "canasta_root": _canasta_root(tmp_path), "test_mw_home": mw,
                  "ansible_python_interpreter": sys.executable},
         "tasks": [{"ansible.builtin.include_tasks": TIDY}],
@@ -334,6 +334,3 @@ class TestWiring:
             names = [t.get("name") for t in yaml.safe_load(f)]
         assert names.index("Tidy composer.local.json") > names.index(
             "Restart containers")
-        # Before the stage-only report, which counts what is staged.
-        assert names.index("Tidy composer.local.json") < names.index(
-            "Leave the deploy of a gitops-managed instance to Argo CD")

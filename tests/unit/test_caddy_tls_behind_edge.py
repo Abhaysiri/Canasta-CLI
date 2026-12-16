@@ -18,8 +18,8 @@ from mock_ansible import run_module_with_params
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import doctor  # noqa: E402
+import direct_commands
+from direct_commands import doctor
 
 
 def _tasks(*parts):
@@ -162,19 +162,22 @@ def _names(tasks):
 
 
 def test_start_checks_before_anything_else_on_compose():
-    block = next(t for t in _tasks("roles", "orchestrator", "tasks", "start.yml")
-                 if t.get("name") == "Start (Docker Compose)")["block"]
+    block = _tasks("roles", "compose", "tasks", "start.yml")
     assert block[0]["canasta_edge"]["state"] == "check"
 
 
-def test_restart_and_devmode_check_before_stopping():
-    for parts in (("roles", "instance_lifecycle", "tasks", "restart.yml"),
-                  ("roles", "devmode", "tasks", "enable.yml"),
-                  ("roles", "devmode", "tasks", "disable.yml")):
+def test_restart_and_devmode_check_before_touching_containers():
+    for parts, first in (
+            (("roles", "instance_lifecycle", "tasks", "restart.yml"),
+             "Stop containers"),
+            (("roles", "devmode", "tasks", "enable.yml"),
+             "Replace web with the dev mode container"),
+            (("roles", "devmode", "tasks", "disable.yml"),
+             "Replace web with the normal container")):
         tasks = _tasks(*parts)
         checks = [i for i, t in enumerate(tasks)
                   if (t.get("canasta_edge") or {}).get("state") == "check"]
-        assert checks and checks[0] < _names(tasks).index("Stop containers"), parts
+        assert checks and checks[0] < _names(tasks).index(first), parts
 
 
 def test_the_upgrade_skips_the_instance_and_carries_on():
@@ -216,7 +219,7 @@ def _patch_rebuild(monkeypatch, path, calls):
 def test_rebuild_refuses_before_building(tmp_path, monkeypatch, capsys):
     calls = []
     _patch_rebuild(monkeypatch, _instance(tmp_path, site="tls internal\n"), calls)
-    assert direct_commands.cmd_rebuild(_args()) == 1
+    assert direct_commands.rebuild.cmd_rebuild(_args()) == 1
     assert calls == []
     assert "config/Caddyfile.site:1" in capsys.readouterr().err
 
@@ -224,7 +227,7 @@ def test_rebuild_refuses_before_building(tmp_path, monkeypatch, capsys):
 def test_rebuild_without_a_restart_still_builds(tmp_path, monkeypatch):
     calls = []
     _patch_rebuild(monkeypatch, _instance(tmp_path, site="tls internal\n"), calls)
-    assert direct_commands.cmd_rebuild(_args(no_restart=True)) == 0
+    assert direct_commands.rebuild.cmd_rebuild(_args(no_restart=True)) == 0
     assert calls == [["build", "web"]]
 
 
@@ -247,13 +250,7 @@ def test_an_instance_not_behind_the_edge_keeps_its_tls_for_rebuild_and_doctor(
                                     "orchestrator": "compose"}) == []
     calls = []
     _patch_rebuild(monkeypatch, path, calls)
-    monkeypatch.setattr(direct_commands._helpers, "_sync_compose_profiles",
-                        lambda inst: {})
-    monkeypatch.setattr(direct_commands._helpers, "_backfill_db_defaults",
-                        lambda inst: None)
-    monkeypatch.setattr(direct_commands._helpers, "_wait_web_ready",
-                        lambda inst_id, inst: 0)
-    monkeypatch.setattr(direct_commands._helpers, "_rootless_operator_chown",
-                        lambda inst: None)
-    assert direct_commands.cmd_rebuild(_args()) == 0
-    assert calls[0] == ["build", "web"] and ["up", "-d"] in calls
+    result = direct_commands.rebuild.cmd_rebuild(_args())
+    assert isinstance(result, direct_commands._helpers.AnsibleHandoff)
+    assert result.command == "restart"
+    assert calls == [["build", "web"]]

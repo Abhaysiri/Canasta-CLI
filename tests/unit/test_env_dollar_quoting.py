@@ -21,8 +21,8 @@ from mock_ansible import run_module_with_params
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-import canasta_dotenv  # noqa: E402
-import canasta_gitops  # noqa: E402
+import canasta_dotenv
+import canasta_gitops
 
 PROBE = os.path.join(REPO_ROOT, "roles", "upgrade", "files",
                      "probe_migration_state.py")
@@ -119,7 +119,7 @@ class TestDirectCommandsRoundTrip:
         assert "\n".join(lines).strip() == env_path.read_text().strip()
 
     def test_read_env_file(self, env_path):
-        env = direct_commands._read_env_file(str(env_path.parent), "localhost")
+        env = direct_commands._helpers._read_env_file(str(env_path.parent), "localhost")
         assert {k: env[k] for k in VALUES} == VALUES
 
     def test_read_env(self, env_path):
@@ -182,7 +182,7 @@ class TestShellReaders:
 
     def test_restic_task_passes_the_decoded_file(self, tmp_path):
         import jinja2
-        with open(os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+        with open(os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                                "run_backup.yml")) as f:
             text = f.read()
         line = next(l for l in text.splitlines() if "--env-file" in l
@@ -262,7 +262,7 @@ class TestMigration:
 
     def test_migration_is_in_the_upgrade_loop(self):
         with open(os.path.join(REPO_ROOT, "roles", "upgrade", "tasks",
-                               "main.yml")) as f:
+                               "run_migrations.yml")) as f:
             assert "- quote_env_dollar_values.yml" in f.read()
 
 

@@ -1,7 +1,7 @@
 ---
 # canasta config set - Change configuration values.
 # Input: id (optional), settings (list of "KEY=VALUE"), no_restart (bool), force (bool),
-#        config_restart_by_caller (bool: an internal caller restarts afterward)
+#        config_restart_by_caller (bool: an internal caller applies the change afterward)
 
 # Top-level `canasta config set` needs this; the internal caller (crowdsec
 # bouncer_enroll storing the API key during a start/upgrade auto-enroll)
@@ -17,16 +17,16 @@
 
 # Internal callers run while their own command manages the instance.
 - name: Refuse a paused instance
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/refuse_paused.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/refuse_paused.yml"
   when: _config_set_top_level | bool
 
 # Internal callers (crowdsec bouncer_enroll storing the API key) run during
-# a config-set-triggered restart, where `settings` is an Ansible extra-var
+# the start a config set triggers, where `settings` is an Ansible extra-var
 # and so cannot be overridden by include_role vars (extra-vars outrank them).
 # They pass config_settings_override instead; everything below reads this
 # resolved value rather than `settings` directly. Without it, the nested
 # config set re-applies the outer setting (e.g. CANASTA_ENABLE_CROWDSEC),
-# never stores the key, and the auto-enroll restart loops forever.
+# never stores the key, and the auto-enroll start loops forever.
 # The CLI passes a list, one KEY=VALUE per element, so a value may contain
 # spaces; internal callers pass a space-separated string of space-free
 # values.
@@ -80,22 +80,6 @@
     - web | default(false) | bool
     - not (secret | default(false) | bool)
 
-# Argo CD deploys a gitops-managed Kubernetes instance from its repo and
-# self-heals back to it, so a direct restart would be reverted until the
-# change is pushed. Such an instance is staged only. An internal caller that
-# restarts or reports on its own keeps its usual behavior.
-- name: Check whether the instance is gitops-managed
-  ansible.builtin.stat:
-    path: "{{ instance_path }}/.gitops-host"
-  register: _config_set_gitops_marker
-
-- name: Decide whether config set only stages the change for a gitops push
-  ansible.builtin.set_fact:
-    _config_set_stage_only: >-
-      {{ (instance_is_k8s | bool) and _config_set_gitops_marker.stat.exists
-         and not (config_set_caller_reports | default(false) | bool)
-         and not (config_restart_by_caller | default(false) | bool) }}
-
 # Before anything is written. With --no-restart the change is still made,
 # for a setting the upgrade needs first, but the Caddyfile is left to the
 # upgrade: the one rendered now would be for the edge.
@@ -108,7 +92,6 @@
   failed_when:
     - _config_edge_current.predates_edge | default(false)
     - not (no_restart | default(false) | bool)
-  when: not (instance_is_k8s | bool)
 
 - name: Note whether the instance predates the edge
   ansible.builtin.set_fact:
@@ -147,41 +130,49 @@
           from the gitops vars.'
           if (_db_password_rotated | default(false) | bool) else '' }}
 
-# The restart is a side effect here, not what the operator asked for, so
-# say it is coming before the instance goes down.
-# A caller that announces the restart and its result itself (bouncer
-# enrollment storing its key) passes config_set_caller_reports so the
-# operator doesn't see a second, generic pair of lines.
-- name: Report restarting to apply changes
+# Applying the change can recreate containers, which is a side effect
+# here, not what the operator asked for, so say it is coming.
+# A caller that announces it and its result itself (bouncer enrollment
+# storing its key) passes config_set_caller_reports so the operator
+# doesn't see a second, generic pair of lines.
+- name: Report applying changes
   when:
     - not (no_restart | default(false) | bool)
     - not (config_set_caller_reports | default(false) | bool)
-    - not (_config_set_stage_only | bool)
   ansible.builtin.debug:
-    msg: "Restarting instance to apply changes..."
+    msg: "Applying changes to the instance..."
 
-- name: Restart instance to apply changes
+# Only the services whose settings changed are recreated; the rest keep
+# running.
+# Plain tasks, not a block: a block's condition would reach every task the
+# apply includes, among them a nested config set (enrolling a CrowdSec
+# bouncer stores its key with no_restart), and skip it.
+- name: Apply changes to the running instance
   when:
     - not (no_restart | default(false) | bool)
-    - not (_config_set_stage_only | bool)
   ansible.builtin.include_role:
     name: instance_lifecycle
-    tasks_from: restart.yml
+    tasks_from: apply_config.yml
+
+- name: Learn the wikis' localized Special namespace names for the edge
+  when:
+    - not (no_restart | default(false) | bool)
+  ansible.builtin.include_role:
+    name: compose
+    tasks_from: edge_learn.yml
 
 - name: Check whether the skipped restart left a running instance
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: check_running.yml
   when:
     - no_restart | default(false) | bool
     - not (config_restart_by_caller | default(false) | bool)
     - not (config_set_caller_reports | default(false) | bool)
-    - not (_config_set_stage_only | bool)
 
 - name: Report settings applied
   when:
     - not (config_set_caller_reports | default(false) | bool)
-    - not (_config_set_stage_only | bool)
   ansible.builtin.debug:
     msg: >-
       Settings updated.{% if no_restart | default(false) | bool
@@ -191,60 +182,3 @@
       `canasta reconcile` to apply the changes to the running instance.{%
       else %} The instance is stopped; the changes take effect when it
       starts (`canasta start -i {{ instance_id }}`).{% endif %}{% endif %}
-
-# A start reconciles these into values.yaml before it deploys; gitops push
-# does not, so do it here for the push to carry them.
-- name: Reconcile the caddy image and crowdsec.enabled for the gitops push
-  ansible.builtin.include_role:
-    name: orchestrator
-    tasks_from: k8s_reconcile_caddy.yml
-  when: _config_set_stage_only | bool
-
-- name: Reconcile the Elasticsearch heap for the gitops push
-  ansible.builtin.include_role:
-    name: orchestrator
-    tasks_from: k8s_reconcile_elasticsearch.yml
-  when: _config_set_stage_only | bool
-
-- name: Reconcile the Redis settings for the gitops push
-  ansible.builtin.include_role:
-    name: orchestrator
-    tasks_from: k8s_reconcile_redis.yml
-  when: _config_set_stage_only | bool
-
-- name: Check whether the instance is running
-  ansible.builtin.include_role:
-    name: orchestrator
-    tasks_from: check_running.yml
-  when: _config_set_stage_only | bool
-
-# Only a start enrolls the bouncer, and a sync is not a start; a stopped
-# instance enrolls it when it next starts. Either way the new key reaches
-# Caddy only through a later push.
-- name: Report the change staged for a gitops push
-  ansible.builtin.debug:
-    msg: >-
-      Settings updated. The change to '{{ instance_id }}' is staged in its
-      gitops repo but not deployed.
-      {% if _container_running | default(false) | bool -%}
-      Run 'canasta gitops push -i {{ instance_id }}', then
-      'canasta gitops sync -i {{ instance_id }}', to deploy it.
-      {%- if _config_set_enables_crowdsec | bool %} After the sync, run
-      'canasta crowdsec bouncer-enroll -i
-      {{ instance_id }}' to give Caddy its bouncer key, then
-      'canasta gitops push -i {{ instance_id }}' to record it.
-      {%- endif %}
-      {%- else -%}
-      The instance is stopped, so it was left stopped. Run
-      'canasta gitops push -i {{ instance_id }}'; the change deploys the
-      next time it starts.
-      {%- if _config_set_enables_crowdsec | bool %} That start enrolls the
-      CrowdSec bouncer; run 'canasta gitops push -i {{ instance_id }}'
-      again after it so Caddy uses the bouncer.
-      {%- endif %}
-      {%- endif %}
-  vars:
-    _config_set_enables_crowdsec: >-
-      {{ _config_settings | select('match', '(?i)^CANASTA_ENABLE_CROWDSEC=true$')
-         | list | length > 0 }}
-  when: _config_set_stage_only | bool

@@ -1,19 +1,17 @@
 """Run the config role's set.yml or unset.yml as a localhost play against a
-stub orchestrator and instance_lifecycle: restart, the Kubernetes values
-reconciles and the running check only log what they were asked to do."""
+stub compose and instance_lifecycle: restart, applying the config,
+learning the edge's names, the config update, the secret writes and the
+running check only log what they were asked to do."""
 
 import os
-import shutil
 import subprocess
 import sys
 
 import yaml
 
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
-ORCH = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
 
 
 def _log(log, line):
@@ -25,22 +23,21 @@ def _stub_root(tmp_path, running):
     log = tmp_path / "log"
     root = tmp_path / "root"
     stubs = {
-        "orchestrator": {
+        "compose": {
             "update_config.yml": [_log(log, "UPDATE_CONFIG")],
-            "k8s_reconcile_caddy.yml": [_log(log, "RECONCILE_CADDY")],
-            "k8s_reconcile_elasticsearch.yml": [_log(log, "RECONCILE_ES")],
-            "k8s_reconcile_redis.yml": [_log(log, "RECONCILE_REDIS")],
-            "config_set_secret.yml": [_log(log, "SET_SECRET")],
-            "config_unset_secret.yml": [_log(log, "UNSET_SECRET")],
             "check_running.yml": [{"ansible.builtin.set_fact": {
                 "_container_running": running}}],
             "refuse_paused.yml": [{"ansible.builtin.meta": "noop"}],
+            "edge_learn.yml": [_log(log, "EDGE_LEARN")],
         },
-        "instance_lifecycle": {"restart.yml": [_log(log, "RESTART")]},
+        "instance_lifecycle": {"restart.yml": [_log(log, "RESTART")],
+                               "apply_config.yml": [_log(log, "APPLY")]},
         "common": {"resolve_instance.yml": [{"ansible.builtin.meta": "noop"}]},
         "config": {
             "_update_gitops_vars.yml": [_log(log, "UPDATE_GITOPS_VARS")],
             "_remove_gitops_vars.yml": [_log(log, "REMOVE_GITOPS_VARS")],
+            "_store_secrets.yml": [_log(log, "SET_SECRET")],
+            "_remove_secrets.yml": [_log(log, "UNSET_SECRET")],
         },
     }
     for role, files in stubs.items():
@@ -48,14 +45,10 @@ def _stub_root(tmp_path, running):
         tasks.mkdir(parents=True)
         for name, content in files.items():
             (tasks / name).write_text(yaml.safe_dump(content))
-    # The real per-orchestrator gitops dispatch, which holds the K8s warning.
-    for name in ("config_update_gitops_vars.yml", "config_remove_gitops_vars.yml"):
-        shutil.copy(os.path.join(ORCH, name),
-                    root / "roles" / "orchestrator" / "tasks" / name)
     # Roles found ahead of the real ones; the real config role stays in use.
     roles = tmp_path / "roles"
     roles.mkdir()
-    for role in ("orchestrator", "instance_lifecycle"):
+    for role in ("compose", "instance_lifecycle"):
         (roles / role).symlink_to(root / "roles" / role)
     return root, log
 
@@ -66,8 +59,6 @@ def _instance(tmp_path, gitops):
     (inst / ".env").write_text(
         "MW_ENABLE_JOB_RUNNER=true\n"
         "CANASTA_IMAGE=ghcr.io/canastawiki/canasta:3.5.27\n")
-    (inst / "values.yaml").write_text(yaml.safe_dump({"image": {
-        "repository": "ghcr.io/canastawiki/canasta", "tag": "3.5.27"}}))
     subprocess.run(["git", "init", "-q"], cwd=inst, check=True)
     if gitops:
         (inst / ".gitops-host").write_text("host1\n")
@@ -77,7 +68,7 @@ def _instance(tmp_path, gitops):
     return inst
 
 
-def _run(tmp_path, tasks_from, *, k8s=True, gitops=True, running=True,
+def _run(tmp_path, tasks_from, *, gitops=True, running=True,
          **play_vars):
     root, log = _stub_root(tmp_path, running)
     inst = _instance(tmp_path, gitops)
@@ -88,9 +79,7 @@ def _run(tmp_path, tasks_from, *, k8s=True, gitops=True, running=True,
         "gather_facts": False,
         "vars_files": [os.path.join(REPO_ROOT, "vars",
                                     "secret_classification.yml")],
-        "vars": dict(INSTANCE_IS_K8S_VARS,
-                     instance_orchestrator="kubernetes" if k8s else "compose",
-                     canasta_root=str(root), instance_path=str(inst),
+        "vars": dict(canasta_root=str(root), instance_path=str(inst),
                      instance_id="inst",
                      ansible_python_interpreter=sys.executable, **play_vars),
         "tasks": [{"ansible.builtin.include_role": {
@@ -100,7 +89,9 @@ def _run(tmp_path, tasks_from, *, k8s=True, gitops=True, running=True,
                ANSIBLE_ROLES_PATH="%s:%s" % (tmp_path / "roles",
                                              os.path.join(REPO_ROOT, "roles")),
                ANSIBLE_FILTER_PLUGINS=os.path.join(REPO_ROOT, "filter_plugins"),
-               ANSIBLE_LIBRARY=os.path.join(COMMON, "library"),
+               ANSIBLE_LIBRARY=os.pathsep.join([
+                   os.path.join(COMMON, "library"),
+                   os.path.join(REPO_ROOT, "roles", "extensions_skins", "library")]),
                ANSIBLE_MODULE_UTILS=os.path.join(COMMON, "module_utils"))
     playbook = os.path.join(os.path.dirname(sys.executable), "ansible-playbook")
     proc = subprocess.run([playbook, "-i", "localhost,", str(play)],

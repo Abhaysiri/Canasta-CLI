@@ -15,8 +15,8 @@ import pytest
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import _helpers  # noqa: E402
+import direct_commands
+from direct_commands import _helpers
 
 COMPOSE_NOISE = " Container test-web-1  Started\n"
 EXTERNAL_DB_ENV = {
@@ -57,19 +57,9 @@ def external_db_instance(monkeypatch, fake_subprocess):
     monkeypatch.setattr(_helpers, "_instance_has_sidecars", lambda inst: False)
     monkeypatch.setattr(_helpers, "_sync_compose_profiles",
                         lambda inst: dict(EXTERNAL_DB_ENV))
-    monkeypatch.setattr(_helpers, "_backfill_db_defaults", lambda inst: None)
-    monkeypatch.setattr(_helpers, "_crowdsec_setup_pending",
-                        lambda inst, env: False)
     monkeypatch.setattr(_helpers, "_check_running_compose", lambda *a: False)
     monkeypatch.setattr(_helpers, "_compose_containers_up",
                         lambda inst: True)
-    monkeypatch.setattr(_helpers, "_missing_db_password",
-                        lambda inst, env: False)
-    monkeypatch.setattr(_helpers, "_wait_web_ready", lambda i, inst: 0)
-    monkeypatch.setattr(_helpers, "_rootless_operator_chown",
-                        lambda inst: None)
-    monkeypatch.setattr(_helpers, "_warn_composer_failure",
-                        lambda i, inst: None)
     return fake_subprocess
 
 
@@ -80,7 +70,7 @@ class TestStartStopOutput:
 
     def test_stop_is_quiet_and_reports_stopped(self, external_db_instance,
                                                capsys):
-        assert direct_commands.cmd_stop(ARGS) == 0
+        assert direct_commands.lifecycle.cmd_stop(ARGS) == 0
         out, err = capsys.readouterr()
         assert "Container" not in out + err
         assert out.strip() == "Instance 'test' stopped."
@@ -90,7 +80,7 @@ class TestStartStopOutput:
     def test_failed_stop_shows_compose_output_and_no_outcome(
             self, external_db_instance, capsys):
         external_db_instance["rc"] = 1
-        assert direct_commands.cmd_stop(ARGS) == 1
+        assert direct_commands.lifecycle.cmd_stop(ARGS) == 1
         out, err = capsys.readouterr()
         assert "stopped" not in out
         assert "Container test-web-1  Started" in err
@@ -102,8 +92,7 @@ BUNDLED_DB_OWN_ACCOUNT_ENV = {"MYSQL_PASSWORD": "pw",
 
 
 class TestBundledDatabase:
-    """Stop takes the fast path for every bundled-database instance; start
-    does too while MediaWiki is on the root account."""
+    """Stop takes the fast path for every bundled-database instance."""
 
     @pytest.mark.parametrize("env", [BUNDLED_DB_ROOT_ENV,
                                      BUNDLED_DB_OWN_ACCOUNT_ENV])
@@ -111,17 +100,10 @@ class TestBundledDatabase:
             self, external_db_instance, monkeypatch, capsys, env):
         monkeypatch.setattr(_helpers, "_sync_compose_profiles",
                             lambda inst: dict(env))
-        assert direct_commands.cmd_stop(ARGS) == 0
+        assert direct_commands.lifecycle.cmd_stop(ARGS) == 0
         out, err = capsys.readouterr()
         assert "Container" not in out + err
         assert out.strip() == "Instance 'test' stopped."
-
-    def test_start_on_own_account_still_hands_over_to_ansible(
-            self, external_db_instance, monkeypatch):
-        monkeypatch.setattr(_helpers, "_sync_compose_profiles",
-                            lambda inst: dict(BUNDLED_DB_OWN_ACCOUNT_ENV))
-        assert direct_commands.cmd_start(ARGS) == _helpers.FALLBACK
-        assert external_db_instance["run"] == []
 
 
 class TestRunComposeQuiet:

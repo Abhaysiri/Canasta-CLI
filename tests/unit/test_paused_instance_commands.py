@@ -19,9 +19,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers, doctor  # noqa: E402
+from direct_commands import _helpers, doctor
 
-TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 REFUSE = os.path.join(TASKS, "refuse_paused.yml")
 GUARDED = [os.path.join(REPO_ROOT, "roles", *p) for p in (
     ("config", "tasks", "set.yml"),
@@ -91,7 +91,7 @@ esac
 """
 
 
-def _refuse(tmp_path, paused, k8s=False):
+def _refuse(tmp_path, paused):
     inst = tmp_path / "MySite"
     inst.mkdir()
     fake = tmp_path / "docker"
@@ -105,7 +105,6 @@ def _refuse(tmp_path, paused, k8s=False):
         "vars": {
             "instance_path": str(inst),
             "instance_id": "mysite",
-            "instance_is_k8s": k8s,
             "inspect_command": str(fake),
             "ansible_python_interpreter": sys.executable,
         },
@@ -148,7 +147,7 @@ def test_each_command_refuses_right_after_resolving_the_instance():
             after += 1
         guard = tasks[after + 1]
         assert guard.get("ansible.builtin.include_tasks", "").endswith(
-            "/roles/orchestrator/tasks/refuse_paused.yml"), path
+            "/roles/compose/tasks/refuse_paused.yml"), path
 
 
 def test_config_set_refuses_only_when_it_resolves_the_instance():

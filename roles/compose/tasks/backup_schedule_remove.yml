@@ -1,0 +1,15 @@
+---
+# canasta backup schedule remove.
+#
+# Drops this host's schedule (config/backup-schedule.yml) so a restore no
+# longer re-materializes it, then removes the crontab entry.
+# Input: instance_id, instance_path
+
+- name: Drop the persisted backup schedule from instance config
+  ansible.builtin.file:
+    path: "{{ instance_path }}/config/backup-schedule.yml"
+    state: absent
+
+- name: Remove the schedule's crontab entry
+  ansible.builtin.include_tasks: >-
+    {{ canasta_root }}/roles/compose/tasks/backup_schedule_unapply.yml

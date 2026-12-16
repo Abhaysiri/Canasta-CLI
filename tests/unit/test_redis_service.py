@@ -14,14 +14,14 @@ import os
 import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-COMPOSE = os.path.join(REPO_ROOT, "roles", "orchestrator", "files",
+COMPOSE = os.path.join(REPO_ROOT, "roles", "compose", "files",
                        "compose", "docker-compose.yml")
 PROFILES = os.path.join(REPO_ROOT, "vars", "compose_profiles.yml")
 DEFAULTS = os.path.join(REPO_ROOT, "roles", "config", "defaults", "main.yml")
 CLASSIFICATION = os.path.join(REPO_ROOT, "vars", "secret_classification.yml")
 SIDE_EFFECTS = os.path.join(REPO_ROOT, "roles", "config", "tasks",
                             "_side_effects.yml")
-UPGRADE_MAIN = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "main.yml")
+UPGRADE_MIGRATIONS = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "run_migrations.yml")
 ADOPT = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "migrations",
                      "adopt_own_redis.yml")
 
@@ -71,11 +71,11 @@ def test_config_set_syncs_profiles():
     tasks = _load(SIDE_EFFECTS)
     sync = next(t for t in tasks
                 if t.get("name") == "Sync COMPOSE_PROFILES / caddy image when feature flags change")
-    assert "'CANASTA_ENABLE_REDIS'" in sync["when"][1]
+    assert "'CANASTA_ENABLE_REDIS'" in sync["when"][0]
 
 
 def test_upgrade_enables_redis_for_the_instances_own_redis_service():
-    loop = next(t for t in _load(UPGRADE_MAIN)
+    loop = next(t for t in _load(UPGRADE_MIGRATIONS)
                 if t.get("name") == "Run migrations")["loop"]
     assert "adopt_own_redis.yml" in loop
     note, enable, report = _load(ADOPT)

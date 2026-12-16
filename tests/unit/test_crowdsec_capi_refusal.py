@@ -1,12 +1,12 @@
 """An unavailable Central API (CAPI) must not take CrowdSec's local API down.
 
 The engine will not start while CAPI refuses its credentials, or cannot be
-reached and the engine has no cached CAPI token. The start wrapper the
-crowdsec container (Compose) and sidecar (K8s) both run keeps those
-credentials aside, runs the engine with the local API only, and puts them
-back once CAPI accepts them. The wrapper is run here under /bin/sh with
-stub `crowdsec` entrypoint and `cscli` executables, and ensure_capi.yml is
-run against a stub cscli.
+reached and the engine has no cached CAPI token. The crowdsec container's
+start wrapper keeps those credentials aside, runs the engine with the local
+API only, and puts them back once CAPI accepts them. The wrapper, the
+crowdsec service's entrypoint in docker-compose.yml, is run here under
+/bin/sh with stub `crowdsec` entrypoint and `cscli` executables, and
+ensure_capi.yml is run against a stub cscli.
 """
 
 import os
@@ -18,9 +18,7 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ROLES = os.path.join(REPO_ROOT, "roles")
-CHART = os.path.join(ROLES, "orchestrator", "files", "helm", "canasta")
-WRAPPER = os.path.join(CHART, "files", "crowdsec-start.sh")
-COMPOSE = os.path.join(ROLES, "orchestrator", "files", "compose",
+COMPOSE = os.path.join(ROLES, "compose", "files", "compose",
                        "docker-compose.yml")
 CREDS = "/etc/crowdsec/online_api_credentials.yaml"
 START = "/bin/bash /docker_start.sh"
@@ -62,8 +60,10 @@ exit 1
 
 
 def _wrapper():
-    with open(WRAPPER) as f:
-        return f.read()
+    with open(COMPOSE) as f:
+        entrypoint = yaml.safe_load(f)["services"]["crowdsec"]["entrypoint"]
+    assert entrypoint[:2] == ["/bin/sh", "-c"]
+    return entrypoint[2].replace("$$", "$")
 
 
 def _run_wrapper(tmp_path, creds=None, refused=None):
@@ -200,17 +200,6 @@ class TestStartWrapper:
         assert "could not register with the Central API" in proc.stderr
 
 
-class TestWrapperIsShared:
-    def test_compose_runs_the_chart_wrapper(self):
-        with open(COMPOSE) as f:
-            svc = yaml.safe_load(f)["services"]["crowdsec"]
-        assert svc["entrypoint"][:2] == ["/bin/sh", "-c"]
-        assert svc["entrypoint"][2].replace("$$", "$") == _wrapper()
-
-    def test_chart_wrapper_has_no_compose_escaping(self):
-        assert "$$" not in _wrapper()
-
-
 # --- ensure_capi.yml ---------------------------------------------------------
 
 FAKE_PREFIX = """#!/bin/sh
@@ -241,7 +230,7 @@ def _run_ensure_capi(tmp_path, refused=False, capi_ok=False, restored=False,
     prefix = tmp_path / "prefix"
     prefix.write_text(FAKE_PREFIX)
     prefix.chmod(0o755)
-    orch = roles / "orchestrator" / "tasks"
+    orch = roles / "compose" / "tasks"
     orch.mkdir(parents=True)
     (orch / "crowdsec_cscli_prefix.yml").write_text(
         "- ansible.builtin.set_fact:\n    _cscli_prefix: %s\n" % prefix)
@@ -429,12 +418,12 @@ def _run_reload(tmp_path, capi_ok=False, restored=False, refused=False):
         shutil.copy(os.path.join(ROLES, "crowdsec", "tasks", name), cs / name)
     (cs / "_preflight.yml").write_text(
         "- ansible.builtin.include_tasks: "
-        "\"{{ canasta_root }}/roles/orchestrator/tasks/"
+        "\"{{ canasta_root }}/roles/compose/tasks/"
         "crowdsec_cscli_prefix.yml\"\n")
     prefix = tmp_path / "prefix"
     prefix.write_text(FAKE_PREFIX)
     prefix.chmod(0o755)
-    orch = roles / "orchestrator" / "tasks"
+    orch = roles / "compose" / "tasks"
     orch.mkdir(parents=True)
     (orch / "crowdsec_cscli_prefix.yml").write_text(
         "- ansible.builtin.set_fact:\n    _cscli_prefix: %s\n" % prefix)
@@ -448,7 +437,6 @@ def _run_reload(tmp_path, capi_ok=False, restored=False, refused=False):
         "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars": {"canasta_root": str(tmp_path),
                  "instance_id": "demo",
-                 "instance_is_k8s": False,
                  "instance_path": str(tmp_path / "instance"),
                  "ansible_python_interpreter": sys.executable},
         "tasks": [{"ansible.builtin.include_role": {

@@ -18,11 +18,11 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers, info  # noqa: E402
+from direct_commands import _helpers, info
 
 RESTORE = os.path.join(REPO_ROOT, "roles", "backup", "tasks", "restore.yml")
 RESTORE_INSTANCE = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "restore_instance.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "restore_instance.yml")
 MARKER_TASKS = os.path.join(
     REPO_ROOT, "roles", "backup", "tasks", "_restore_marker.yml")
 MARKER_VARS = os.path.join(REPO_ROOT, "vars", "restore_marker.yml")
@@ -155,7 +155,10 @@ class TestAFailedRestartIsFinishedByTheNextStart:
             assert not re.search(pattern, _marker(phase)), phase
 
     def test_every_step_waits_on_the_decision(self):
-        for name in ("Re-materialize the backup schedule from restored state",
+        for name in ("Read the parked backup schedule",
+                     "Put back this host's backup schedule",
+                     "Re-materialize this host's backup schedule",
+                     "Remove the parked backup schedule",
                      "Clear the restore marker",
                      "Remove the parked database password",
                      "Report the finished restore"):
@@ -186,12 +189,12 @@ class TestAnInterruptedRestoreIsReported:
 class TestListAndStatusSurfaceIt:
     def test_list_flags_the_instance(self):
         detail = _helpers._make_detail(
-            "demo", "h", "/p", "compose", "RUNNING", [], True)
+            "demo", "h", "/p", "Docker", "RUNNING", [], True)
         assert "RESTORE INTERRUPTED" in detail["status"]
         assert "RUNNING" in detail["status"]
 
     def test_an_uninterrupted_instance_reads_exactly_as_before(self):
-        detail = _helpers._make_detail("demo", "h", "/p", "compose", "RUNNING", [])
+        detail = _helpers._make_detail("demo", "h", "/p", "Docker", "RUNNING", [])
         assert detail["status"] == "RUNNING"
 
     def test_the_remote_gather_costs_no_extra_ssh_round_trip(self):

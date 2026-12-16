@@ -6,10 +6,13 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import canasta_config
+import canasta_image_pin
 
 from . import _helpers
 from ._helpers import register
+
+_RELEASE_VERSION = "^" + canasta_image_pin.VERSION_PATTERN + "$"
+_RELEASE_TAG = "^v" + canasta_image_pin.VERSION_PATTERN + "$"
 
 
 def _gather_all_instances(instances):
@@ -35,7 +38,7 @@ def _gather_all_instances(instances):
                     iid,
                     inst.get("host") or "localhost",
                     inst.get("path", ""),
-                    inst.get("orchestrator", "compose"),
+                    _helpers._runtime_label(inst),
                     "ERROR",
                     [],
                 )
@@ -74,7 +77,7 @@ def _classify_for_cleanup(inst_id, inst):
 def _annotate_wiki_liveness(details, instances):
     """Record a liveness verdict on each wiki of every RUNNING instance.
 
-    Only RUNNING instances are probed: for anything else the orchestrator
+    Only RUNNING instances are probed: for anything else the container runtime
     has already given a definitive answer, and probing a stopped instance
     just waits out connection timeouts.
     """
@@ -151,9 +154,10 @@ def cmd_list(args):
         else:
             to_remove = list(missing) + (list(unreachable) if force else [])
             if to_remove:
-                for iid in to_remove:
-                    del instances[iid]
-                _helpers._write_registry(conf_path, instances)
+                def remove(current):
+                    for iid in to_remove:
+                        current.pop(iid, None)
+                _helpers._update_registry(conf_path, remove)
                 print("Removed stale entries: %s" % ", ".join(to_remove))
             if unreachable and not force:
                 plural = "y" if len(unreachable) == 1 else "ies"
@@ -179,26 +183,27 @@ def cmd_list(args):
     return 0
 
 
-def _describe_unread_version(inst_id, inst, path, orchestrator, host):
+def _describe_unread_version(inst, path, host):
     """Why the running version could not be read.
 
-    Asks the orchestrator the same question `canasta list` asks, so the
+    Asks the container runtime the same question `canasta list` asks, so the
     two commands cannot disagree about whether an instance is up. A
     container that is running but did not answer is unavailable, not
     stopped — the version file is written at startup, so a healthy
     instance can still miss the read.
     """
-    docker_host = inst.get("dockerHost")
-    if _helpers._check_running(inst_id, path, orchestrator, host, docker_host):
+    if _helpers._check_running_compose(
+            path, host, inst.get("dockerHost"),
+            compose_cmd=_helpers._resolve_compose_cmd(inst)):
         return "(unavailable)"
     return "(not running)"
 
 
-def _read_instance_image(inst_id, inst):
+def _read_instance_image(inst):
     """Return 'CANASTA_IMAGE (running: X)' for a single instance entry.
 
     'running' comes from /tmp/canasta-version inside the web container.
-    When that read fails the orchestrator decides which of three answers
+    When that read fails the container runtime decides which of three answers
     to give — the instance is down, it is up but the version could not be
     read, or its host could not be reached — so a failed read is never
     reported as a stopped instance. Never raises.
@@ -209,30 +214,15 @@ def _read_instance_image(inst_id, inst):
     image = env_vars.get("CANASTA_IMAGE", "(unset)")
 
     # Running Canasta version — line 2 of /tmp/canasta-version inside the web
-    # container/pod. The probe depends on the orchestrator: Compose execs the
-    # web service, K8s execs the Running web pod (mirroring `canasta exec`).
+    # container.
     running = None
-    orchestrator = (inst.get("orchestrator") or "compose").lower()
-    if canasta_config.is_k8s_orchestrator(orchestrator):
-        ns = "canasta-%s" % inst_id
-        probe_cmd = (
-            "pod=\"$(kubectl get pods -n %s "
-            "-l app.kubernetes.io/component=web "
-            "--field-selector=status.phase=Running "
-            "-o '%s' 2>/dev/null | %s)\"; "
-            "[ -n \"$pod\" ] && kubectl exec \"$pod\" -n %s -c web -- "
-            "sh -c 'sed -n 2p /tmp/canasta-version' 2>/dev/null"
-            % (_helpers._shell_quote(ns), _helpers.K8S_POD_JSONPATH,
-               _helpers.K8S_POD_PICK_SHELL, _helpers._shell_quote(ns))
-        )
-    else:
-        compose_cmd = _helpers._resolve_compose_cmd(inst)
-        compose_str = " ".join(compose_cmd)
-        probe_cmd = (
-            "cd %s && %s exec -T web sh -c "
-            "\"cat /tmp/canasta-version 2>/dev/null | sed -n '2p'\" 2>/dev/null"
-            % (_helpers._shell_quote(path), compose_str)
-        )
+    compose_cmd = _helpers._resolve_compose_cmd(inst)
+    compose_str = " ".join(compose_cmd)
+    probe_cmd = (
+        "cd %s && %s exec -T web sh -c "
+        "\"cat /tmp/canasta-version 2>/dev/null | sed -n '2p'\" 2>/dev/null"
+        % (_helpers._shell_quote(path), compose_str)
+    )
 
     if _helpers._is_localhost(host):
         try:
@@ -254,7 +244,7 @@ def _read_instance_image(inst_id, inst):
             return image, "(host unreachable)"
 
     if running is None:
-        running = _describe_unread_version(inst_id, inst, path, orchestrator, host)
+        running = _describe_unread_version(inst, path, host)
 
     return image, running
 
@@ -280,12 +270,13 @@ def _detect_dev_build(script_dir, mode):
     version' shows 'dev' instead of a possibly-wrong number in that case.
     """
     if mode == "docker":
-        # The canasta-docker wrapper passes the resolved image tag: a bare
-        # semver is a release, 'latest' (or any other tag) is a dev build.
+        # The canasta-docker wrapper passes the resolved image tag: a
+        # version (5.0.0, 5.0.0-rc.1) is a release, 'latest' (or any other
+        # tag) is a dev build.
         tag = os.environ.get("CANASTA_CLI_IMAGE_TAG")
         if not tag:
             return None
-        return not re.match(r"^\d+\.\d+\.\d+$", tag)
+        return not re.match(_RELEASE_VERSION, tag)
     # Native install: a release is a detached checkout whose HEAD carries a
     # vX.Y.Z tag (done by 'canasta upgrade'); anything else is a dev build.
     try:
@@ -298,7 +289,7 @@ def _detect_dev_build(script_dir, mode):
     if result.returncode != 0:
         return None
     return not any(
-        re.match(r"^v\d+\.\d+\.\d+$", t) for t in result.stdout.split()
+        re.match(_RELEASE_TAG, t) for t in result.stdout.split()
     )
 
 
@@ -312,17 +303,6 @@ def cmd_version(args):
             version = f.read().strip()
     except OSError:
         version = "unknown"
-
-    # Target Canasta version — what this CLI was built to deploy.
-    # Always shown, even when no instances are registered. This is the
-    # CANASTA_VERSION file bundled with the Canasta CLI, distinct from
-    # any particular instance's pinned CANASTA_IMAGE tag.
-    target_version_file = os.path.join(script_dir, "CANASTA_VERSION")
-    try:
-        with open(target_version_file) as f:
-            target_canasta_version = f.read().strip()
-    except OSError:
-        target_canasta_version = "unknown"
 
     # Run mode is set by the canasta-docker wrapper. Presence of
     # BUILD_COMMIT isn't a reliable signal — native installs also
@@ -364,7 +344,7 @@ def cmd_version(args):
     version_label = "dev" if dev_build else "v%s" % version
     print("Canasta CLI %s (%s, commit %s, built %s)"
           % (version_label, mode, commit, date))
-    print("Target Canasta version: %s" % target_canasta_version)
+    print("Target Canasta version: %s" % version)
 
     # --cli-only: stop after the two-line header; no instance reads.
     if getattr(args, "cli_only", False):
@@ -375,7 +355,7 @@ def cmd_version(args):
     if inst_id:
         # Explicit -i: full-fidelity report (image tag + running runtime).
         inst_id, inst = _helpers._resolve_instance(args)
-        image, running = _read_instance_image(inst_id, inst)
+        image, running = _read_instance_image(inst)
         print("Instance '%s': %s (running: %s)"
               % (inst_id, _image_label(image, inst), running))
         return 0
@@ -384,7 +364,7 @@ def cmd_version(args):
     # give the same full-fidelity report as -i.
     iid, inst = _helpers._resolve_instance_by_cwd(args)
     if inst:
-        image, running = _read_instance_image(iid, inst)
+        image, running = _read_instance_image(inst)
         print("Instance '%s': %s (running: %s)"
               % (iid, _image_label(image, inst), running))
         return 0
@@ -418,32 +398,6 @@ def _resolve_status_instance(args):
     (None, None) on no match. See _helpers._resolve_instance_by_cwd.
     """
     return _helpers._resolve_instance_by_cwd(args)
-
-
-def _kubectl_section(host, ns, cmd_args, label):
-    """Run a kubectl get (locally or via SSH) and return formatted output.
-
-    Always runs against namespace `ns`. Returns a (label, body) tuple
-    suitable for printing.
-    """
-    cmd = "kubectl get %s -n %s" % (cmd_args, ns)
-    if _helpers._is_localhost(host):
-        try:
-            r = subprocess.run(
-                cmd.split(), capture_output=True, text=True, timeout=15,
-            )
-            rc, out = r.returncode, r.stdout
-        except (subprocess.TimeoutExpired, OSError):
-            return (label, "(query failed)")
-    else:
-        rc, out = _helpers._ssh_run(host, cmd)
-    if rc != 0:
-        if "not found" in out.lower() or "no resources found" in out.lower():
-            return (label, "(none)")
-        return (label, "(query failed)")
-    if not out.strip():
-        return (label, "(none)")
-    return (label, out.rstrip())
 
 
 def _print_restore_marker(marker):
@@ -491,37 +445,14 @@ def cmd_status(args):
             )
         return 1
 
-    orchestrator = inst.get("orchestrator", "compose")
     host = inst.get("host", "localhost")
     path = inst.get("path", "")
 
     # Header
     print("Instance:     %s" % inst_id)
     print("Host:         %s" % host)
-    print("Orchestrator: %s" % orchestrator.upper())
+    print("Runtime:      %s" % _helpers._runtime_label(inst))
 
-    if _helpers._is_k8s(inst):
-        running = _helpers._check_running_k8s(inst_id, host)
-        print("Status:       %s" % ("RUNNING" if running else "STOPPED"))
-        _print_restore_marker(_helpers._read_restore_marker(path, host))
-        _print_unfinished_pull(inst_id, path, host)
-        ns = "canasta-%s" % inst_id
-        sections = [
-            ("Pods", "pods -o wide"),
-            ("Volumes", "pvc"),
-            ("Services", "svc"),
-            ("Ingress", "ingress"),
-            ("Certificate", "certificate"),
-        ]
-        for label, cmd_args in sections:
-            tag, body = _kubectl_section(host, ns, cmd_args, label)
-            print()
-            print("%s:" % tag)
-            for line in body.splitlines():
-                print("  %s" % line)
-        return 0
-
-    # Compose
     compose_cmd = _helpers._resolve_compose_cmd(inst)
     running = _helpers._check_running_compose(
         path, host, compose_cmd=compose_cmd)

@@ -38,7 +38,7 @@ import yaml
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-import wiki_http  # noqa: E402
+import wiki_http
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 DEFINITIONS_PATH = os.path.join(REPO_ROOT, "meta", "command_definitions.yml")
 
@@ -95,7 +95,7 @@ def load_definitions():
 # lockstep with the CLI itself — drifted local copies are how the
 # 'gitops fix-submodules' page-name bug crept in.
 sys.path.insert(0, REPO_ROOT)
-import canasta as _canasta  # noqa: E402
+import canasta as _canasta
 
 SUBCOMMAND_GROUPS = _canasta.SUBCOMMAND_GROUPS
 NESTED_SUBCOMMAND_GROUPS = _canasta.NESTED_SUBCOMMAND_GROUPS
@@ -105,10 +105,10 @@ def _all_group_names():
     """Return every subcommand-group internal name, including nested.
 
     SUBCOMMAND_GROUPS keys are the top-level groups ('host', 'gitops',
-    'storage'). NESTED_SUBCOMMAND_GROUPS adds another layer ('storage'
-    contains 'setup', 'backup' contains 'schedule'). The internal name
-    for nested groups joins parent and child with an underscore, matching
-    the leaf-command convention ('storage_setup', 'backup_schedule').
+    'backup'). NESTED_SUBCOMMAND_GROUPS adds another layer ('backup'
+    contains 'schedule' and 'databases'). The internal name for nested
+    groups joins parent and child with an underscore, matching the
+    leaf-command convention ('backup_schedule', 'backup_databases').
     """
     out = list(SUBCOMMAND_GROUPS.keys())
     for parent, nested in NESTED_SUBCOMMAND_GROUPS.items():
@@ -130,14 +130,14 @@ def _group_subcommands(group_name):
 
 
 CMD_GROUPS = [
-    ("System", ["install", "doctor", "host", "storage", "argocd", "uninstall"]),
+    ("System", ["install", "doctor", "host"]),
     ("Instance management", [
         "create", "delete", "list", "status", "wiki_check", "upgrade",
         "version", "config",
     ]),
     ("Wiki management", ["add", "remove", "import", "export"]),
     ("Container lifecycle", [
-        "start", "stop", "restart", "reconcile", "rebuild", "image", "scale",
+        "start", "stop", "restart", "reconcile", "rebuild", "image",
     ]),
     ("Extensions & skins", ["extension", "skin"]),
     ("App sidecars", ["sidecar"]),
@@ -198,25 +198,6 @@ def cmd_page_title(internal_name):
     MediaWiki page).
     """
     return PAGE_PREFIX + "canasta " + cmd_display_name(internal_name)
-
-
-# Orchestrator-column labels. Params without an `orchestrator_only`
-# field apply to both orchestrators; params with the field are scoped
-# to just one. The column is rendered on every flag table per the
-# docs-wiki audit so readers don't have to infer scope from the flag's
-# description.
-_ORCHESTRATOR_LABELS = {
-    "compose": "Compose",
-    "kubernetes": "Kubernetes",
-    "k8s": "Kubernetes",
-}
-
-
-def _orchestrator_label(value):
-    """Map a param's orchestrator_only value to a table label."""
-    if not value:
-        return "Both"
-    return _ORCHESTRATOR_LABELS.get(value, value)
 
 
 def _flag_name(p):
@@ -356,7 +337,6 @@ def _global_flags_section(global_flags):
         "! Flag !! Shorthand !! Description "
         "!! style=\"text-align:center\" | Default "
         "!! style=\"text-align:center\" | Required "
-        "!! style=\"text-align:center\" | Orchestrator"
     )
     for p in sorted(global_flags, key=_flag_name):
         flag = "<code>--%s</code>" % _flag_name(p)
@@ -370,14 +350,12 @@ def _global_flags_section(global_flags):
         required = ""
         if p.get("required"):
             required = "✓"
-        orch = _orchestrator_label(p.get("orchestrator_only"))
         lines.append("|-")
         lines.append(
             "| %s || %s || %s "
             '|| style="text-align:center" | %s '
-            '|| style="text-align:center" | %s '
             '|| style="text-align:center" | %s'
-            % (flag, short, desc, default, required, orch)
+            % (flag, short, desc, default, required)
         )
     lines.append("|}")
     lines.append("")
@@ -494,7 +472,6 @@ def gen_wikitext(cmd, global_flags=None, cmd_index=None):
             "! Argument !! Description "
             "!! style=\"text-align:center\" | Default "
             "!! style=\"text-align:center\" | Required "
-            "!! style=\"text-align:center\" | Orchestrator"
         )
         for p in positionals:
             arg = "<code>%s</code>" % p["name"].upper()
@@ -503,14 +480,12 @@ def gen_wikitext(cmd, global_flags=None, cmd_index=None):
             if p.get("default") not in (None, "", False, 0):
                 default = "<code>%s</code>" % p["default"]
             required = "✓" if p.get("required") else ""
-            orch = _orchestrator_label(p.get("orchestrator_only"))
             lines.append("|-")
             lines.append(
                 "| %s || %s "
                 '|| style="text-align:center" | %s '
-                '|| style="text-align:center" | %s '
                 '|| style="text-align:center" | %s'
-                % (arg, desc, default, required, orch)
+                % (arg, desc, default, required)
             )
         lines.append("|}")
         lines.append("")
@@ -527,7 +502,6 @@ def gen_wikitext(cmd, global_flags=None, cmd_index=None):
             "! Flag !! Shorthand !! Description "
             "!! style=\"text-align:center\" | Default "
             "!! style=\"text-align:center\" | Required "
-            "!! style=\"text-align:center\" | Orchestrator"
         )
         # Non-required -i flags that simply select an instance get an
         # asterisk in the Default column pointing to a footnote about
@@ -558,14 +532,12 @@ def gen_wikitext(cmd, global_flags=None, cmd_index=None):
             if p.get("short") == "i" and not p.get("required"):
                 default = (default + "*") if default else "*"
                 show_cwd_note = True
-            orch = _orchestrator_label(p.get("orchestrator_only"))
             lines.append("|-")
             lines.append(
                 "| %s || %s || %s "
                 '|| style="text-align:center" | %s '
-                '|| style="text-align:center" | %s '
                 '|| style="text-align:center" | %s'
-                % (flag, short, desc, default, required, orch)
+                % (flag, short, desc, default, required)
             )
         lines.append("|}")
         if show_cwd_note:
@@ -592,7 +564,7 @@ def gen_group_wikitext(group_name, group_def, cmd_index, global_flags=None):
     set. Per-subcommand descriptions come from the leaf entries in
     command_definitions.yml's `commands:` list.
 
-    group_name: internal name like 'host', 'storage_setup', 'backup_schedule'
+    group_name: internal name like 'host', 'backup_databases', 'backup_schedule'
     group_def:  matching entry in command_definitions.yml's
                 `command_groups:` list (may be empty/missing — the page
                 still renders with default text)
@@ -680,7 +652,7 @@ def _ancestors(internal_name):
       'config_get'             -> ['config']
       'gitops_fix_submodules'  -> ['gitops']
       'backup_schedule_set'    -> ['backup', 'backup_schedule']
-      'storage_setup_nfs'      -> ['storage', 'storage_setup']
+      'backup_databases_add'   -> ['backup', 'backup_databases']
     """
     parts = internal_name.split("_")
     if len(parts) < 2:
@@ -745,7 +717,7 @@ def generate_all_pages(data):
         ))
 
     # Subcommand-group landing pages (canasta host, canasta gitops,
-    # canasta storage setup, etc.). These are derived from SUBCOMMAND_GROUPS
+    # canasta backup schedule, etc.). These are derived from SUBCOMMAND_GROUPS
     # / NESTED_SUBCOMMAND_GROUPS so they can't drift from the actual
     # command set. Description and synopsis come from `command_groups:`
     # in command_definitions.yml; missing entries fall back to a generic
