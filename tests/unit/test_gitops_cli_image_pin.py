@@ -17,12 +17,12 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "roles", "common", "module_utils"))
-from canasta_gitops import (  # noqa: E402
+from canasta_gitops import (
     FilterModule,
     canasta_env_render as render,
     canasta_env_sync_plan as plan,
 )
-from canasta_image_pin import (  # noqa: E402
+from canasta_image_pin import (
     is_cli_image_pin,
     retarget_release_image,
 )
@@ -58,7 +58,7 @@ def _load(*parts):
 
 class TestPattern:
     def test_the_upgrade_rule_moves_the_same_pins(self):
-        with open(os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+        with open(os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                                "upgrade_image_tag.yml")) as f:
             text = f.read()
         assert "canasta_retarget_release_image(canasta_default_image)" in text
@@ -163,7 +163,7 @@ class TestInit:
     @staticmethod
     def _capture(env):
         task = next(t for t in _load("roles", "gitops", "tasks",
-                                     "init_compose.yml")
+                                     "_init.yml")
                     if t.get("name") == "Generate env.template with placeholder syntax")
         jenv = jinja2.Environment(trim_blocks=True)
         jenv.filters.update(FilterModule().filters())

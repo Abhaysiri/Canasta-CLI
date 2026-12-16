@@ -16,7 +16,7 @@ import yaml
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers, doctor  # noqa: E402
+from direct_commands import _helpers, doctor
 
 REPORT = os.path.join(REPO_ROOT, "roles", "mediawiki", "tasks",
                       "report_composer_failure.yml")
@@ -119,7 +119,7 @@ def _run_report(tmp_path, record=None, exec_rc=0):
         (root / "config" / "persistent" / "composer-update.failed") \
             .write_text(record)
     stub_root = tmp_path / "canasta"
-    tasks = stub_root / "roles" / "orchestrator" / "tasks"
+    tasks = stub_root / "roles" / "compose" / "tasks"
     tasks.mkdir(parents=True)
     (tasks / "exec.yml").write_text(yaml.safe_dump([{
         "name": "Stub exec",
@@ -193,9 +193,3 @@ class TestWiring:
         names = [t.get("name") for t in restart["block"]]
         assert names.index("Report a failed startup composer update") \
             > names.index("Start containers")
-        staged = next(t for t in tasks if t.get("name")
-                      == "Leave the deploy of a gitops-managed instance to "
-                         "Argo CD")
-        rebuilt = next(t for t in staged["block"] if t.get("name")
-                       == "Restart the web pods onto a rebuilt image")
-        assert _includes_report(rebuilt["block"])

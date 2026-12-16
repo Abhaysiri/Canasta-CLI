@@ -1,0 +1,44 @@
+---
+# Initialize configuration for a new instance: Caddyfile, observability
+# credentials, compose profiles and the edge's backend file.
+# Input: instance_path
+
+- name: Create Caddyfile.site from template (no-clobber)
+  ansible.builtin.copy:
+    src: "{{ canasta_root }}/instance_template/config/Caddyfile.site"
+    dest: "{{ instance_path }}/config/Caddyfile.site"
+    force: false
+    mode: "0644"
+
+- name: Create Caddyfile.global from template (no-clobber)
+  ansible.builtin.copy:
+    src: "{{ canasta_root }}/instance_template/config/Caddyfile.global"
+    dest: "{{ instance_path }}/config/Caddyfile.global"
+    force: false
+    mode: "0644"
+
+# Ships empty; no-clobber because this runs on upgrade too.
+- name: Create media-hosts.yaml from template (no-clobber)
+  ansible.builtin.copy:
+    src: "{{ canasta_root }}/instance_template/config/media-hosts.yaml"
+    dest: "{{ instance_path }}/config/media-hosts.yaml"
+    force: false
+    mode: "0644"
+
+- name: Generate observability credentials if enabled
+  ansible.builtin.include_tasks: ensure_observability_credentials.yml
+
+- name: Generate Caddyfile
+  ansible.builtin.include_tasks: rewrite_caddy.yml
+
+- name: Sync compose profiles
+  ansible.builtin.include_tasks: sync_compose_profiles.yml
+
+# The HAProxy edge reads it. Comments only until the user adds directives; no-clobber because this runs on
+# upgrade too.
+- name: Create haproxy-backend.cfg from template (no-clobber)
+  ansible.builtin.copy:
+    src: "{{ canasta_root }}/instance_template/config/haproxy-backend.cfg"
+    dest: "{{ instance_path }}/config/haproxy-backend.cfg"
+    force: false
+    mode: "0644"

@@ -14,9 +14,9 @@ import yaml
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
 
-from direct_commands import _helpers, lifecycle  # noqa: E402
+from direct_commands import _helpers, lifecycle
 
-TASKS = os.path.join(ROOT, "roles", "orchestrator", "tasks")
+TASKS = os.path.join(ROOT, "roles", "compose", "tasks")
 
 
 def _tasks(name):
@@ -25,7 +25,7 @@ def _tasks(name):
 
 
 def _compose_block(name):
-    return next(t for t in _tasks(name) if "Docker Compose" in t.get("name", ""))["block"]
+    return _tasks(name)
 
 
 def _index(tasks, predicate):
@@ -64,17 +64,6 @@ def test_python_compose_args_layer_the_edge_file(tmp_path):
     ]
 
 
-def test_fast_path_start_hands_edge_instances_to_ansible(monkeypatch):
-    inst = {"id": "one", "path": "/srv/one", "host": "localhost"}
-    monkeypatch.setattr(_helpers, "_resolve_instance", lambda args: ("one", inst))
-    monkeypatch.setattr(_helpers, "_is_k8s", lambda inst: False)
-    monkeypatch.setattr(_helpers, "_instance_has_sidecars", lambda inst: False)
-    monkeypatch.setattr(_helpers, "_sync_compose_profiles",
-                        lambda inst: {})
-    monkeypatch.setattr(_helpers, "_run_compose", lambda *a, **k: 1 / 0)
-    assert lifecycle.cmd_start(None) is _helpers.FALLBACK
-
-
 def test_edge_reloads_signal_haproxy_through_exec():
     # `docker kill` marks the container manually stopped, so the daemon would
     # not restart it.
@@ -102,7 +91,7 @@ def _role_tasks(*parts):
         return yaml.safe_load(handle)
 
 
-LEARN = {"name": "orchestrator", "tasks_from": "edge_learn.yml"}
+LEARN = {"name": "compose", "tasks_from": "edge_learn.yml"}
 
 
 def test_start_and_restart_learn_the_special_names_once_the_containers_are_up():

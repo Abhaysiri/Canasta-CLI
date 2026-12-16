@@ -1,7 +1,7 @@
 """Regression guard: the host memory floor is profile-aware and
 enforced in both `create` and `config set`.
 
-Elasticsearch and the observability stack each raise the requirement, so the
+OpenSearch and the observability stack each raise the requirement, so the
 floor is ~2 GiB (neither) / ~4 GiB (either) / ~8 GiB (both), expressed as
 1600 / 3500 / 7000 MiB (below the marketed size to absorb the kernel/firmware
 reporting gap). The shared check lives in check_host_memory.yml and is included
@@ -15,13 +15,13 @@ import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 CHECK = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "check_host_memory.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "check_host_memory.yml")
 ENV_UPDATE = os.path.join(
     REPO_ROOT, "roles", "create", "tasks", "_env_update.yml")
 SIDE_EFFECTS = os.path.join(
     REPO_ROOT, "roles", "config", "tasks", "_side_effects.yml")
 PREFLIGHT = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "create_preflight.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "create_preflight.yml")
 
 
 def _load(path):
@@ -80,9 +80,9 @@ class TestWiredIntoCreateAndConfigSet:
         assert any("check_host_memory.yml" in inc for inc in _includes(SIDE_EFFECTS)), (
             "config set (_side_effects.yml) must include check_host_memory.yml "
             "when enabling a profile")
-        # The include must be reachable only when enabling ES/observability.
+        # The include must be reachable only when enabling OpenSearch/observability.
         text = open(SIDE_EFFECTS).read()
-        assert "CANASTA_ENABLE_ELASTICSEARCH" in text
+        assert "CANASTA_ENABLE_OPENSEARCH" in text
         assert "CANASTA_ENABLE_OBSERVABILITY" in text
 
 

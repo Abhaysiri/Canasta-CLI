@@ -1,0 +1,9 @@
+---
+# Update orchestrator configuration after changes (e.g. wiki add/remove).
+# Input: instance_path
+
+- name: Regenerate Caddyfile
+  ansible.builtin.include_tasks: rewrite_caddy.yml
+
+- name: Render web secret keys to a compose override layer
+  ansible.builtin.include_tasks: render_web_env.yml

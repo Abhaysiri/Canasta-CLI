@@ -17,7 +17,7 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-from canasta_gitops import (  # noqa: E402
+from canasta_gitops import (
     FilterModule,
     canasta_cli_version_check as check,
     canasta_cli_version_list as version_list,
@@ -66,6 +66,14 @@ class TestCompare:
         assert out["behind"] == [{"host": "b", "version": "4.9.0"}]
         assert out["ahead"] == []
         assert check("R b 4.10.1\n", "a", "4.10")["ahead"]
+
+    def test_a_pre_release_is_behind_its_release(self):
+        out = check("R b 5.0.0-rc.1\nR c 5.0.0-rc.2\n", "a", "5.0.0-rc.2")
+        assert out["behind"] == [{"host": "b", "version": "5.0.0-rc.1"}]
+        assert check("R b 5.0.0\n", "a", "5.0.0-rc.2")["ahead"] == [
+            {"host": "b", "version": "5.0.0"}]
+        assert check("R b 5.0.0-rc.2\n", "a", "4.34.1")["ahead"]
+        assert check("R b 5.0.0\n", "a", "5.0")["behind"] == []
 
     def test_a_registered_host_with_no_record_is_unknown(self):
         probe = "R a 4.30.0\n" + _hosts_yaml("a", "b", "c")
@@ -124,8 +132,8 @@ class TestCompare:
 
 class TestWhereTheCheckRuns:
     @pytest.mark.parametrize("flow, before", [
-        ("pull_compose.yml", "Sync wikis.yaml with its gitops template"),
-        ("push_compose.yml", "Install and register the git-crypt merge driver"),
+        ("_pull.yml", "Sync wikis.yaml with its gitops template"),
+        ("_push.yml", "Install and register the git-crypt merge driver"),
     ])
     def test_pull_and_push_check_before_touching_anything(self, flow, before):
         tasks = _load(os.path.join(TASKS, flow))
@@ -167,7 +175,7 @@ class TestWhereTheCheckRuns:
 
 class TestWhereTheRecordIsWritten:
     @pytest.mark.parametrize("flow", [
-        "init_compose.yml", "join.yml", "push_compose.yml",
+        "_init.yml", "join.yml", "_push.yml",
     ])
     def test_each_flow_writes_this_hosts_record(self, flow):
         assert any(_includes(t, "_write_cli_version.yml")
@@ -185,14 +193,14 @@ class TestWhereTheRecordIsWritten:
         assert "hosts/{{ host_name }}/cli-version" in str(tasks[stage])
 
     def test_compose_push_stages_the_record_before_the_commit(self):
-        tasks = _load(os.path.join(TASKS, "push_compose.yml"))
+        tasks = _load(os.path.join(TASKS, "_push.yml"))
         names = [t.get("name") for t in tasks]
         stage = names.index("Stage this host's CLI version record")
         assert "hosts/{{ _push_hostname }}/cli-version" in str(tasks[stage])
         assert names.index("Record this host's CLI version") < stage
         assert stage < names.index("Check for staged changes")
 
-    @pytest.mark.parametrize("flow", ["init_compose.yml"])
+    @pytest.mark.parametrize("flow", ["_init.yml"])
     def test_init_writes_the_record_before_staging(self, flow):
         tasks = _load(os.path.join(TASKS, flow))
         write = next(i for i, t in enumerate(tasks)
@@ -414,7 +422,7 @@ class TestPushReadsRemoteRoles:
         _git(a, "branch", "-q", "--unset-upstream")
         assert _remote_role(tmp_path, a, "a") == "both"
 
-    @pytest.mark.parametrize("flow", ["push_compose.yml"])
+    @pytest.mark.parametrize("flow", ["_push.yml"])
     def test_push_takes_its_role_from_the_remote(self, flow):
         tasks = _load(os.path.join(TASKS, flow))
         read = next(i for i, t in enumerate(tasks)

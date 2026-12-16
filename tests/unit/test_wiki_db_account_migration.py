@@ -22,16 +22,13 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers  # noqa: E402
-
-from _orchestrator import TEMPLAR_VARS
 
 UPGRADE = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks")
 MIGRATE = os.path.join(UPGRADE, "migrate_wiki_db_account.yml")
 CHECK = os.path.join(UPGRADE, "check_wiki_db_account.yml")
 DEFAULTS = os.path.join(REPO_ROOT, "roles", "config", "defaults", "main.yml")
 CONFIG_SET = os.path.join(REPO_ROOT, "roles", "config", "tasks", "set.yml")
-SWITCH = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+SWITCH = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                       "switch_wiki_db_account.yml")
 
 
@@ -57,12 +54,11 @@ def _render(expr, **variables):
 
 
 class TestWhoIsMoved:
-    def _decide(self, env, orchestrator="compose", running=True):
+    def _decide(self, env, running=True):
         check = _named(_load(CHECK),
                        "Decide whether MediaWiki waits to move to its own database account")
         # The task's vars are templated first, as Ansible does.
-        variables = {"_mig_db_env": {"variables": env},
-                     "instance_orchestrator": orchestrator, **TEMPLAR_VARS}
+        variables = {"_mig_db_env": {"variables": env}}
         for name, expr in check["vars"].items():
             variables[name] = _render(expr, **variables)
         pending = _render(check["ansible.builtin.set_fact"]["_mig_db_pending"],
@@ -71,17 +67,15 @@ class TestWhoIsMoved:
                       "Decide whether to move MediaWiki to its own database account")
         return _render(task["ansible.builtin.set_fact"]["_mig_db_account"],
                        _mig_db_pending=pending,
-                       instance_orchestrator=orchestrator, _was_running=running,
-                       **TEMPLAR_VARS)
+                       _was_running=running)
 
-    @pytest.mark.parametrize("orchestrator", ["compose"])
-    def test_a_running_root_instance_is_moved(self, orchestrator):
-        assert self._decide({"WIKI_DB_USER": "root"}, orchestrator) is True
-        assert self._decide({}, orchestrator) is True
+    def test_a_running_root_instance_is_moved(self):
+        assert self._decide({"WIKI_DB_USER": "root"}) is True
+        assert self._decide({}) is True
 
     EXTERNAL = {"USE_EXTERNAL_DB": "true", "MYSQL_USER": "op"}
 
-    def test_an_external_compose_instance_on_its_administrator_is_moved(self):
+    def test_an_external_instance_on_its_administrator_is_moved(self):
         assert self._decide({"WIKI_DB_USER": "op", **self.EXTERNAL}) is True
         assert self._decide(dict(self.EXTERNAL)) is True
 
@@ -89,7 +83,6 @@ class TestWhoIsMoved:
         assert self._decide({"WIKI_DB_USER": "mediawiki_site",
                              **self.EXTERNAL}) is False
 
-    @pytest.mark.parametrize("orchestrator", ["compose"])
     @pytest.mark.parametrize("env, running", [
         ({"WIKI_DB_USER": "mediawiki"}, True),
         ({"WIKI_DB_USER": "root", "CANASTA_DB_ROOT_ACCOUNT": "true"}, True),
@@ -97,8 +90,8 @@ class TestWhoIsMoved:
           "CANASTA_DB_ROOT_ACCOUNT": "true"}, True),
         ({"WIKI_DB_USER": "root"}, False),
     ])
-    def test_others_are_left_alone(self, env, orchestrator, running):
-        assert self._decide(env, orchestrator, running) is False
+    def test_others_are_left_alone(self, env, running):
+        assert self._decide(env, running) is False
 
     def test_the_staged_flag_is_reset_for_every_instance(self):
         task = _named(_load(MIGRATE),
@@ -124,10 +117,9 @@ class TestRefusals:
         assert "_mig_db_overrides.stdout_lines | length == 0" in switch["when"]
         assert "_mig_db_undeclared | length == 0" in switch["when"]
         assert switch["ansible.builtin.include_tasks"].strip().endswith(
-            "/roles/orchestrator/tasks/switch_wiki_db_account.yml")
+            "/roles/compose/tasks/switch_wiki_db_account.yml")
 
     def test_databases_are_listed_where_db_admin_says(self):
-        # On Kubernetes db_admin.yml points _db_admin_exec at the db pod.
         names = [t.get("name") for t in _named(
             _load(MIGRATE), "Move MediaWiki to its own database account")["block"]]
         assert names.index("Find where database administration runs") < \
@@ -142,7 +134,7 @@ class TestRefusals:
 
 class TestSwitchAndRollback:
     def _switch(self):
-        return _named(_load(SWITCH), "Switch (Docker Compose)")
+        return _named(_load(SWITCH), "Switch to the wiki account, rolling back on failure")
 
     def test_keys_are_recorded_through_config_set(self):
         names = [t["name"] for t in self._switch()["block"]]
@@ -200,22 +192,10 @@ class TestOptOut:
         assert "WIKI_DB_PASSWORD" in names
         assert "WIKI_DB_USER" in names
 
-    def test_opting_out_puts_a_moved_instance_back_on_root(self):
-        env = {"MYSQL_USER": "root", "MYSQL_PASSWORD": "rootpw",
-               "WIKI_DB_USER": "mediawiki", "WIKI_DB_PASSWORD": "wikipw",
-               "CANASTA_DB_ROOT_ACCOUNT": "true"}
-        assert _helpers._wiki_db_account_updates(env) == [
-            ("WIKI_DB_USER", "root"), ("WIKI_DB_PASSWORD", "rootpw")]
-
-    def test_without_the_key_a_moved_instance_is_kept(self):
-        env = {"MYSQL_USER": "root", "MYSQL_PASSWORD": "rootpw",
-               "WIKI_DB_USER": "mediawiki", "WIKI_DB_PASSWORD": "wikipw"}
-        assert _helpers._wiki_db_account_updates(env) == []
-
 
 class TestRestoreKeepsThisHostsAccount:
     def test_compose_restore_puts_back_the_wiki_account(self):
-        path = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+        path = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                             "restore_instance.yml")
         task = _named(_load(path),
                       "Preserve MediaWiki's database account in restored .env")
@@ -232,7 +212,7 @@ class TestRestoreKeepsThisHostsAccount:
 class TestComposeRestartIsRecorded:
     def test_every_compose_restart_is_followed_by_the_record(self):
         compose = next(t for t in _load(SWITCH)
-                       if t.get("name") == "Switch (Docker Compose)")
+                       if t.get("name") == "Switch to the wiki account, rolling back on failure")
         for tasks, restart in ((compose["block"], "Restart onto the new account"),
                                (compose["rescue"], "Restart on the administrator account")):
             names = [t.get("name") for t in tasks]

@@ -25,7 +25,7 @@
 
 - name: Check whether the instance is running
   ansible.builtin.include_tasks: >-
-    {{ canasta_root }}/roles/orchestrator/tasks/check_running.yml
+    {{ canasta_root }}/roles/compose/tasks/check_running.yml
   when: _build_args_rebuild | bool
 
 # The restart re-checks _container_running after stopping the instance.
@@ -45,14 +45,6 @@
   when:
     - _build_args_rebuild | bool
     - _build_args_was_running | bool
-    - not (instance_is_k8s | bool)
-
-- name: Ensure the in-cluster image registry (Kubernetes)
-  ansible.builtin.include_tasks: >-
-    {{ canasta_root }}/roles/orchestrator/tasks/k8s_ensure_registry.yml
-  when:
-    - _build_args_rebuild | bool
-    - instance_is_k8s | bool
 
 - name: Report rebuilding
   ansible.builtin.debug:
@@ -81,15 +73,15 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   when: _build_args_changed | bool
 
-- name: Publish the rebuilt image for the orchestrator
+- name: Compare the rebuilt image with the running one
   ansible.builtin.include_tasks: >-
-    {{ canasta_root }}/roles/orchestrator/tasks/upgrade_publish_rebuilt_image.yml
+    {{ canasta_root }}/roles/compose/tasks/compare_rebuilt_image.yml
   when: _build_args_rebuild | bool
 
-- name: Restart onto the rebuilt image
+- name: Move web onto the rebuilt image
   ansible.builtin.include_role:
     name: instance_lifecycle
-    tasks_from: restart.yml
+    tasks_from: recreate_web.yml
   when:
     - _build_args_rebuild | bool
     - _build_args_was_running | bool

@@ -1,0 +1,137 @@
+---
+# Run a long-running remote command resiliently.
+#
+# The command is launched asynchronously (detached on the target) and its
+# completion is polled with short connections. A mid-operation SSH reset on
+# the controller cannot kill the work — it runs detached on the target — and
+# each poll is a brief connection, so transient drops during the wait are
+# retried instead of aborting the whole operation, so any held command (the
+# docker installer, `docker compose pull`, a long mariadb import) survives a
+# flaky controller-to-target link.
+#
+# The launched command MUST be idempotent: a reset between launch and the
+# first successful poll leaves no way to tell whether it ran, so callers
+# re-run safely (docker compose up -d, restic, the installers all
+# qualify).
+#
+# Input:
+#   rx_cmd      - shell command to run (string; pipes/redirects allowed)
+#   rx_name     - short label used in task names and the failure message
+# Optional:
+#   rx_chdir    - working directory for the command (default: none)
+#   rx_async    - max seconds the command may run (default: 1800)
+#   rx_retries  - number of completion polls (default: 180)
+#   rx_delay    - seconds between polls (default: 10)
+#   rx_fail     - fail the play on non-zero rc (default: true)
+#   rx_timeout_msg - when set, a job still running at the end of the wait
+#                 is reported as a warning ending with this text, and the
+#                 play continues, instead of failing
+#   rx_timeout_hint - text added to the failure when the job is still
+#                 running at the end of the wait, such as how to allow more
+#                 time
+#   rx_no_log   - hide the command and its output from Ansible's display
+#                 (default: false). It does not protect the async job file,
+#                 which holds the command line and output on the target
+#                 while the job runs, so rx_cmd must never carry a secret.
+# Output:
+#   rx_result   - async_status result (.rc, .stdout, .stderr, .finished)
+#
+# become is inherited from the caller's context and applies to both the
+# launch and the polls, so the async job files are written and read as the
+# same user.
+
+# Fold the command onto ONE shell line. rx_cmd often comes from a `>-`
+# folded scalar whose more-indented Jinja continuation lines leave embedded
+# newlines, and under `ansible.builtin.shell` (/bin/sh -c) a bare newline is
+# a command separator, splitting one command into two. Collapse only newline runs — NOT all whitespace — so intra-line
+# spacing is preserved: a secret containing a tab or double space on the
+# exec_long path must not be silently mangled.
+- name: "Launch (async): {{ rx_name }}"
+  ansible.builtin.shell:
+    cmd: "{{ rx_cmd | regex_replace('[\\r\\n]+', ' ') | trim }}"
+    chdir: "{{ rx_chdir | default(omit) }}"
+  async: "{{ rx_async | default(1800) | int }}"
+  poll: 0
+  register: _rx_job
+  changed_when: true
+  no_log: "{{ rx_no_log | default(false) | bool }}"
+
+# The async job file holds the command line and its output, so it is
+# removed whether the job succeeded, failed or outlived the poll window. A
+# job still running after the last poll is not stopped, and writes the file
+# again when it ends.
+- name: "Wait for and check: {{ rx_name }}"
+  block:
+    - name: "Wait for completion: {{ rx_name }}"
+      ansible.builtin.async_status:
+        jid: "{{ _rx_job.ansible_job_id }}"
+      register: rx_result
+      until: rx_result.finished | default(false) | bool
+      retries: "{{ rx_retries | default(180) | int }}"
+      delay: "{{ rx_delay | default(10) | int }}"
+      # An unreachable poll registers a result with no `.finished`, so the
+      # until-loop simply retries — transient resets during the wait don't
+      # abort the operation, which keeps running on the target.
+      ignore_unreachable: true
+      # A completed job with a non-zero rc makes async_status return the
+      # wrapped failure, which would abort this poll (and, on older ansible,
+      # retry the deterministic failure until retries drain) before "Report
+      # failure" runs. Keep the rc decision in "Report failure" so the loop
+      # only waits for the job to finish, deterministic failures stop
+      # immediately, and rx_fail is honored.
+      failed_when: false
+      # async_status returns the wrapped job's result, including its `cmd` and
+      # output, so honor rx_no_log here too.
+      no_log: "{{ rx_no_log | default(false) | bool }}"
+
+    # A job still running when the polls run out, or killed by async_wrapper
+    # at the time limit, has no rc. The kill reaches only the client on the
+    # target (docker compose exec), not necessarily the work
+    # it started in the container.
+    - name: "Check whether the wait ran out: {{ rx_name }}"
+      ansible.builtin.set_fact:
+        _rx_timed_out: >-
+          {{ rx_result.rc is not defined
+             and (not (rx_result.finished | default(false) | bool)
+                  or rx_result.msg | default('') == 'Timeout exceeded') }}
+        _rx_wait_minutes: >-
+          {{ (([rx_async | default(1800) | int,
+                (rx_retries | default(180) | int)
+                * (rx_delay | default(10) | int)] | min) / 60)
+             | round(0, 'ceil') | int }}
+
+    - name: "Report still running: {{ rx_name }}"
+      ansible.builtin.debug:
+        msg: >-
+          Warning: {{ rx_name }} did not finish within {{ _rx_wait_minutes }}
+          minute{{ '' if _rx_wait_minutes | int == 1 else 's' }} and may still
+          be running. {{ rx_timeout_msg }}
+      when:
+        - _rx_timed_out | bool
+        - rx_timeout_msg | default('') | length > 0
+
+    - name: "Report failure: {{ rx_name }}"
+      ansible.builtin.fail:
+        msg: >-
+          {% if _rx_timed_out | bool %}{{ rx_name }} did not finish within
+          {{ _rx_wait_minutes }} minute{{ '' if _rx_wait_minutes | int == 1 else 's' }}
+          and may still be running.{{ (' ' ~ rx_timeout_hint)
+          if rx_timeout_hint | default('') | length > 0 else '' }}{% else %}{{ rx_name }} failed
+          (rc={{ rx_result.rc | default('unknown') }}):
+          {{ (rx_result.stderr | default('')) | trim
+             | default(rx_result.stdout | default(''), true) }}{% endif %}
+      when:
+        - rx_fail | default(true) | bool
+        - (rx_result.rc | default(1) | int) != 0
+        - not (_rx_timed_out | bool and rx_timeout_msg | default('') | length > 0)
+      no_log: "{{ rx_no_log | default(false) | bool }}"
+  always:
+    - name: "Clean up async job file: {{ rx_name }}"
+      ansible.builtin.async_status:
+        jid: "{{ _rx_job.ansible_job_id }}"
+        mode: cleanup
+      # Cleanup in `always`: a leftover job file is harmless, and a failure
+      # here must not replace the command's own result.
+      ignore_errors: true  # noqa: ignore-errors
+      ignore_unreachable: true
+      no_log: "{{ rx_no_log | default(false) | bool }}"

@@ -12,7 +12,6 @@ import sys
 import pytest
 import yaml
 
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
@@ -42,7 +41,7 @@ def _play(tmp_path, tasks, play_vars):
         "connection": "local",
         "gather_facts": False,
         "vars_files": [os.path.join(REPO_ROOT, "vars", "secret_classification.yml")],
-        "vars": dict(INSTANCE_IS_K8S_VARS, canasta_root=REPO_ROOT,
+        "vars": dict(canasta_root=REPO_ROOT,
                      ansible_python_interpreter=sys.executable, **play_vars),
         "tasks": tasks,
     }]))
@@ -67,7 +66,7 @@ def _create(tmp_path, lines, orchestrator="compose"):
     "HTTP_PORT=8080", "HTTPS_PORT=8443",
     "TRUSTED_PROXIES=cloudflare", "TRUSTED_PROXIES=imperva@203.0.113.10/32",
     "TLS_MODE_HOSTS=origin.example.net=acme",
-    "CANASTA_ELASTICSEARCH_HEAP=768m",
+    "CANASTA_OPENSEARCH_HEAP=768m",
     "CANASTA_BACKUP_TIMEOUT=360", "CANASTA_BACKUP_TIMEOUT=1",
     "MW_SITEMAP_URL_PATH=/wiki/sitemap",
     "CADDY_TLS_MODE=internal", "CADDY_AUTO_HTTPS=off",
@@ -84,7 +83,9 @@ def test_good_values_pass(tmp_path, line):
     ("HTTP_PORT=70000", "HTTP_PORT must be between 1 and 65535 (got '70000')"),
     ("TRUSTED_PROXIES=cloudfalre", "TRUSTED_PROXIES must be"),
     ("TLS_MODE_HOSTS=origin.example.net=letsencrypt", "TLS_MODE_HOSTS must be"),
-    ("CANASTA_ELASTICSEARCH_HEAP=4gb", "CANASTA_ELASTICSEARCH_HEAP must be"),
+    ("CANASTA_OPENSEARCH_HEAP=4gb", "CANASTA_OPENSEARCH_HEAP must be"),
+    ("CANASTA_ENABLE_ELASTICSEARCH=true", "CANASTA_ENABLE_ELASTICSEARCH is not supported"),
+    ("CANASTA_ELASTICSEARCH_HEAP=4g", "CANASTA_ELASTICSEARCH_HEAP is not supported"),
     ("CANASTA_BACKUP_TIMEOUT=0", "CANASTA_BACKUP_TIMEOUT must be a whole number of minutes"),
     ("CANASTA_BACKUP_TIMEOUT=abc", "CANASTA_BACKUP_TIMEOUT must be a whole number of minutes"),
     ("CANASTA_BACKUP_TIMEOUT=-5", "CANASTA_BACKUP_TIMEOUT must be a whole number of minutes"),
@@ -130,6 +131,16 @@ def test_an_unknown_key_is_warned_about_once(tmp_path):
     assert SECRET not in out, out
 
 
+def test_the_instance_template_env_passes(tmp_path):
+    # A new instance's .env starts as this file, and an operator may reuse
+    # an instance's .env as a later create's -e file.
+    with open(os.path.join(REPO_ROOT, "instance_template", ".env")) as f:
+        lines = f.read().splitlines()
+    code, out = _create(tmp_path, lines)
+    assert code == 0, out
+    assert "Warning:" not in out, out
+
+
 def test_host_gateway_passes_without_a_warning(tmp_path):
     code, out = _create(tmp_path, ["HOST_GATEWAY=10.88.0.1"])
     assert code == 0, out
@@ -146,7 +157,7 @@ def test_compose_profiles_is_reported_as_not_used(tmp_path):
 
 
 def test_an_env_file_of_known_keys_passes_quietly(tmp_path):
-    code, out = _create(tmp_path, ["CANASTA_ENABLE_ELASTICSEARCH=true", "",
+    code, out = _create(tmp_path, ["CANASTA_ENABLE_OPENSEARCH=true", "",
                                    "MW_SITE_FQDN=wiki.example.com"])
     assert code == 0, out
     assert "Warning:" not in out, out
@@ -196,8 +207,7 @@ def _config(tmp_path, tasks_from, play_vars):
     ("MYSQL_HOST=db.example.com", "cannot be changed after instance creation"),
 ])
 def test_config_set_still_refuses(tmp_path, setting, message):
-    code, out = _config(tmp_path, "set.yml", {"settings": [setting],
-                                              "instance_orchestrator": "compose"})
+    code, out = _config(tmp_path, "set.yml", {"settings": [setting]})
     assert code != 0, out
     assert message in out, out
 
@@ -205,7 +215,7 @@ def test_config_set_still_refuses(tmp_path, setting, message):
 def test_config_unset_of_a_port_still_works(tmp_path):
     validate_key = os.path.join(CONFIG_TASKS, "_validate_key.yml")
     code, out = _play(tmp_path, [{"ansible.builtin.include_tasks": validate_key}], {
-        "_config_key": "HTTPS_PORT", "instance_orchestrator": "compose",
+        "_config_key": "HTTPS_PORT",
         "canasta_known_keys": [{"name": "HTTPS_PORT"}],
         "canasta_create_only_keys": []})
     assert code == 0, out

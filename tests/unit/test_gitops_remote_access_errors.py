@@ -1,9 +1,9 @@
-"""gitops init tells a refused deploy key apart from other ssh failures.
+"""gitops init tells an unverifiable git server host key apart from other ssh
+failures.
 
-The Kubernetes init probes the deploy key with `git ls-remote`. Only a
-refused key should lead to "register this public key"; a changed host key
-or a connection error must fail with ssh's own error, since registering the
-key cannot fix it. The Compose init shares the host key handling.
+init probes the remote with `git ls-remote`. A changed or unverifiable host
+key fails with the `ssh-keygen -R` fix; a refused key or a connection error
+is left to init's own remote check.
 """
 
 import os
@@ -15,16 +15,14 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..",
                                 "filter_plugins"))
-from canasta_gitops import (  # noqa: E402
+from canasta_gitops import (
     canasta_git_remote_failure,
     canasta_git_remote_known_hosts_name,
 )
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TASKS = os.path.join(REPO_ROOT, "roles", "gitops", "tasks")
-PROBE = os.path.join(TASKS, "_init_deploy_key_probe.yml")
 ACCESS = os.path.join(TASKS, "_remote_access_error.yml")
-PUBKEY = "ssh-ed25519 AAAAC3Nzatestkey canasta-test"
 
 HOST_KEY_CHANGED = """\
 @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
@@ -147,7 +145,7 @@ class TestComposeHostKeyCheck:
         assert "RESULT=" + kind in out
 
     def test_compose_init_wires_the_host_key_check(self):
-        with open(os.path.join(TASKS, "init_compose.yml")) as f:
+        with open(os.path.join(TASKS, "_init.yml")) as f:
             tasks = yaml.safe_load(f)
         names = [t.get("name", "") for t in tasks]
         inc = next(t for t in tasks

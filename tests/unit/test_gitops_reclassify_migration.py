@@ -8,7 +8,7 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 MIG = os.path.join(REPO_ROOT, "roles", "gitops", "tasks",
                    "_migrate_reclassified_secrets.yml")
-PUSH = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "push_compose.yml")
+PUSH = os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "_push.yml")
 
 
 def _read(p):
@@ -51,3 +51,7 @@ def test_migration_value_bearing_tasks_are_no_log():
             flagged += 1
             assert t.get("no_log") is True, "%r must be no_log" % name
     assert flagged >= 3, "expected the value-bearing tasks to be guarded"
+
+
+def test_migration_replaceholder_is_case_insensitive():
+    assert "(?i)^{{ item }}=" in _read(MIG)

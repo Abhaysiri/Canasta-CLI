@@ -10,18 +10,14 @@
   ansible.builtin.include_tasks: "{{ canasta_root }}/roles/common/tasks/resolve_instance.yml"
   when: instance_path is not defined
 
-- name: Warn about gitops changes not yet pushed
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/k8s_warn_unpushed_gitops.yml"
-  when: instance_is_k8s | bool
-
 - name: Start containers
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: start.yml
 
 - name: Learn the wikis' localized Special namespace names for the edge
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: edge_learn.yml
 
 - name: Finish a restore whose own restart failed
@@ -33,7 +29,7 @@
 
 - name: Report wikis that do not answer through the edge
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: edge_probe.yml
 
 - name: Report a failed startup composer update

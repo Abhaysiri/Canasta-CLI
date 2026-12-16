@@ -1,0 +1,178 @@
+---
+# Detect whether a service with a `build:` directive needs rebuilding after
+# an upgrade and rebuild it.
+#
+# Reads/writes the shared _images_updated fact (set by the pull step,
+# consumed by the restart decision in the upgrade role).
+# Sets _upgrade_build_failed_services (the services whose rebuild failed).
+# Input: instance_path, instance_id, instance_devmode,
+#        _images_updated
+
+# Detect services that have a `build:` directive. The merged compose
+# config (main + override + dev) is what docker actually uses, so
+# query it directly rather than parsing the override file alone.
+# Covers operator overrides (custom Dockerfile) and devmode xdebug.
+- name: Enumerate buildable services from merged compose config
+  block:
+    - name: Check for docker-compose.override.yml
+      ansible.builtin.stat:
+        path: "{{ instance_path }}/docker-compose.override.yml"
+      register: _override_exists_upgrade
+
+    - name: Build compose file arguments
+      ansible.builtin.set_fact:
+        _upgrade_compose_files: >-
+          {{ ['-f', 'docker-compose.yml'] +
+             (_override_exists_upgrade.stat.exists | ternary(['-f', 'docker-compose.override.yml'], [])) +
+             ((instance_devmode | default(false) | bool) | ternary(['-f', 'docker-compose.dev.yml'], [])) }}
+
+    # podman-compose ignores COMPOSE_PROFILES from .env, so we must pass
+    # --profile flags explicitly for `config` and `build`.
+    - name: Read COMPOSE_PROFILES from .env
+      canasta_env:
+        path: "{{ instance_path }}/.env"
+        state: read_all
+      register: _env_profiles_upgrade
+      no_log: true  # registers the whole .env, including passwords
+      when: compose_command is search('podman')
+
+    - name: Build compose profile flags
+      ansible.builtin.set_fact:
+        _upgrade_profile_flags: >-
+          {{ (((_env_profiles_upgrade.variables.COMPOSE_PROFILES | default(''))
+             | split(',') | map('trim') | reject('equalto', '')
+             | map('regex_replace', '^', '--profile ')
+             | join(' '))
+             if compose_command is search('podman') else '') }}
+
+    # podman-compose has no --format option and exits 2 on it; its default
+    # output is YAML. Ask Docker for JSON as before and parse both with
+    # from_yaml, which reads JSON too. Without this the command failed and
+    # `failed_when: false` turned that into an empty service list, so
+    # buildable services were silently never rebuilt on Podman.
+    - name: Select compose config format flag
+      ansible.builtin.set_fact:
+        _upgrade_config_format: >-
+          {{ '' if compose_command is search('podman') else '--format json' }}
+
+    - name: Render merged compose config
+      ansible.builtin.command:
+        cmd: >-
+          {{ compose_command }} {{ _upgrade_compose_files | join(' ') }}
+          {{ _upgrade_profile_flags | default('') }}
+          config {{ _upgrade_config_format }}
+        chdir: "{{ instance_path }}"
+      register: _upgrade_compose_config
+      changed_when: false
+      failed_when: false
+
+    - name: Extract buildable service names
+      ansible.builtin.set_fact:
+        _buildable_services: >-
+          {{ ((_upgrade_compose_config.stdout | from_yaml).services
+              | default({})
+              | dict2items
+              | selectattr('value.build', 'defined')
+              | map(attribute='key')
+              | list) if (_upgrade_compose_config.rc | default(1)) == 0 else [] }}
+
+# Flag a restart when the configured image differs from the running one.
+# The pull-based signal (_images_updated) is set only when `docker compose
+# pull` downloads a new image, so it misses a configured tag that is already
+# on disk (pre-pulled, or a buildable web service pull skips) while the
+# container still runs an older one. Runs for every Compose instance, and only
+# when pull hasn't already flagged an update.
+- name: Check running container image vs configured
+  when:
+    - not (_images_updated | bool)
+  block:
+    - name: Get running web container image ID
+      ansible.builtin.shell:
+        cmd: >-
+          {{ inspect_command | default('docker') }}
+          ps --filter label=com.docker.compose.project={{ instance_path | basename | lower }}
+          --filter label=com.docker.compose.service=web
+          --format {% raw %}'{{.Image}}'{% endraw %}
+        chdir: "{{ instance_path }}"
+      register: _running_image
+      changed_when: false
+      ignore_errors: true
+
+    - name: Read configured CANASTA_IMAGE
+      canasta_env:
+        path: "{{ instance_path }}/.env"
+        state: read
+        key: CANASTA_IMAGE
+      register: _configured_image
+
+    - name: Pull configured image if not on disk (handles buildable services skipped by compose pull)
+      ansible.builtin.command:
+        cmd: "{{ inspect_command }} pull {{ _configured_image.value }}"
+      register: _ensure_pull
+      changed_when: "'Downloaded newer image' in (_ensure_pull.stdout | default(''))"
+      ignore_errors: true
+      when: _configured_image.found
+
+    - name: Get configured image ID
+      ansible.builtin.command:
+        cmd: "{{ inspect_command }} image inspect {{ _configured_image.value }} --format {% raw %}{{.Id}}{% endraw %}"
+      register: _configured_id
+      changed_when: false
+      ignore_errors: true
+
+    - name: Get running image ID
+      ansible.builtin.command:
+        cmd: "{{ inspect_command }} image inspect {{ _running_image.stdout | trim }} --format {% raw %}{{.Id}}{% endraw %}"
+      register: _running_id
+      changed_when: false
+      ignore_errors: true
+      when: _running_image is succeeded
+
+    - name: Flag restart if running image differs from configured
+      ansible.builtin.set_fact:
+        _images_updated: true
+      when:
+        - _configured_id is succeeded
+        - _running_id is succeeded
+        - (_configured_id.stdout | default('')) != (_running_id.stdout | default(''))
+
+# Rebuild every service with a `build:` directive whenever any image
+# change is detected. This fires even when `_images_updated` was set
+# by the pull task (e.g., varnish/caddy updated) — the rebuild is
+# cheap thanks to Docker layer caching and avoids a stale buildable
+# image when other services updated.
+- name: Rebuild buildable services if image was bumped
+  ansible.builtin.command:
+    cmd: "{{ compose_command }} {{ _upgrade_compose_files | join(' ') }} {{ _upgrade_profile_flags | default('') }} build {{ item }}"
+    chdir: "{{ instance_path }}"
+  loop: "{{ _buildable_services | default([]) }}"
+  register: _upgrade_build_results
+  changed_when: true
+  failed_when: false
+  when:
+    - _images_updated | bool
+    - (_buildable_services | default([]) | length) > 0
+
+# Set unconditionally: the fact persists across the upgrade loop, and a skipped
+# build registers results that carry no rc.
+- name: Record the services whose build failed
+  ansible.builtin.set_fact:
+    _upgrade_build_failed_services: >-
+      {{ _upgrade_build_results.results | default([])
+         | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0)
+         | map(attribute='item') | list }}
+
+- name: Report each failed build
+  ansible.builtin.debug:
+    msg: |
+      Building service '{{ item.item }}' of instance '{{ instance_id }}' failed:
+
+      {% for line in (item.stderr | default('') | trim
+                      or item.stdout | default('') | trim).splitlines()[-20:] %}
+        {{ line }}
+      {% endfor %}
+  loop: "{{ _upgrade_build_results.results | default([])
+            | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0)
+            | list }}"
+  loop_control:
+    label: "{{ item.item }}"

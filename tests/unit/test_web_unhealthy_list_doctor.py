@@ -1,10 +1,8 @@
 """list and doctor notice a web container that is crash-looping or unhealthy.
 
-A crash-looping Compose web container is still listed by `ps`, and a
-crash-looping pod is intermittently ready, so list read such an instance as
-RUNNING (or flipped between RUNNING and STOPPED on Kubernetes), and doctor
-said nothing about it. list now shows UNHEALTHY from the same single query
-it already made; doctor names the state and restart count and, from web's
+A crash-looping web container is still listed by `ps`, so list must not read
+such an instance as RUNNING. list shows UNHEALTHY from the same single query
+it already makes; doctor names the state and restart count and, from web's
 log, the startup error and its fix.
 """
 
@@ -17,8 +15,8 @@ import pytest
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import _helpers, doctor  # noqa: E402
+import direct_commands
+from direct_commands import _helpers, doctor
 
 MISSING_EXT_LOG = (
     "[Wed Oct 14 12:00:00 2026] PHP Fatal error: Uncaught Exception: "
@@ -93,7 +91,7 @@ class TestComposeWebState:
         monkeypatch.setattr(_helpers.subprocess, "run", fake_run)
         inst = {"id": "mysite", "path": str(tmp_path),
                 "orchestrator": "compose"}
-        detail = direct_commands._gather_instance_info("mysite", inst)
+        detail = direct_commands._helpers._gather_instance_info("mysite", inst)
         assert detail["status"] == "UNHEALTHY"
         assert len(calls) == 1
         assert calls[0][1] == "ps"
@@ -114,7 +112,7 @@ class TestComposeWebState:
         monkeypatch.setattr(_helpers.subprocess, "run", fake_run)
         inst = {"id": "mysite", "path": str(tmp_path),
                 "orchestrator": "compose"}
-        detail = direct_commands._gather_instance_info("mysite", inst)
+        detail = direct_commands._helpers._gather_instance_info("mysite", inst)
         assert detail["status"] == state
         assert [c[1] for c in calls] == ["ps", "inspect"]
         assert calls[1][-3:] == ["--format", "{{.RestartCount}}", "abc123"]
@@ -133,7 +131,7 @@ class TestComposeWebState:
         monkeypatch.setattr(_helpers, "_ssh_run", fake_ssh)
         inst = {"id": "site", "path": "/srv/site", "orchestrator": "compose",
                 "host": "remote"}
-        detail = direct_commands._gather_instance_info("site", inst)
+        detail = direct_commands._helpers._gather_instance_info("site", inst)
         assert detail["status"] == "UNHEALTHY"
         assert len(calls) == 1
         # The format's pipes must reach ps, not the shell.
@@ -176,7 +174,7 @@ class TestRemoteListScript:
         monkeypatch.setattr(_helpers, "_ssh_run", fake_ssh)
         inst = {"id": "site", "path": str(site), "orchestrator": "compose",
                 "host": "remote"}
-        detail = direct_commands._gather_instance_info("site", inst)
+        detail = direct_commands._helpers._gather_instance_info("site", inst)
         calls = (tmp_path / "calls").read_text().splitlines()
         return detail["status"], calls
 
@@ -226,13 +224,8 @@ class TestListOutput:
             lambda argv, **kw: subprocess.CompletedProcess(
                 argv, 0, RESTARTING + "\n", ""))
         args = type("Args", (), {"cleanup": False, "host": None})()
-        assert direct_commands.cmd_list(args) == 0
+        assert direct_commands.info.cmd_list(args) == 0
         assert "UNHEALTHY" in capsys.readouterr().out
-
-
-def _pod(name, ready, restarts, reason="", exit_code=""):
-    return "%s|%s|%d|%s|%s" % (
-        name, "true" if ready else "false", restarts, reason, exit_code)
 
 
 COMPOSE_INST = {"id": "mysite", "path": "/srv/mysite", "host": "localhost",
@@ -309,10 +302,6 @@ class TestDoctorCompose:
         lines, fetched = _compose_doctor(monkeypatch, "", cid="")
         assert lines == []
         assert fetched == []
-
-
-K8S_INST = {"id": "mysite", "path": "/srv/mysite", "host": "node1",
-            "orchestrator": "kubernetes"}
 
 
 class TestDoctorWiring:

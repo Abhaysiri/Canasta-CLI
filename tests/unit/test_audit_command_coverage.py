@@ -10,7 +10,7 @@ SCRIPTS_DIR = os.path.abspath(
 )
 sys.path.insert(0, SCRIPTS_DIR)
 
-import audit_command_coverage as audit  # noqa: E402
+import audit_command_coverage as audit
 
 
 GROUPS = {"backup", "config", "extension", "skin", "gitops", "host",
@@ -148,6 +148,17 @@ class TestExtractInvocations:
                 ("test_x", "crowdsec_bouncer_enroll"),
                 ("test_x", "gitops_fix_submodules"),
             ]
+        finally:
+            os.unlink(path)
+
+    def test_hyphenated_top_level_command_normalized(self):
+        path = write_test_file(
+            'def test_x(inst):\n'
+            '    inst.run_ok("wiki-check", "-i", "x")\n'
+        )
+        try:
+            results = list(audit.extract_test_invocations(path, GROUPS))
+            assert results == [("test_x", "wiki_check")]
         finally:
             os.unlink(path)
 

@@ -1,0 +1,78 @@
+---
+# Stop containers for an instance.
+# Input: instance_path, instance_devmode (bool)
+# Output: _stop_was_running (bool; true when the answer is unreadable)
+
+# The start that follows a stop syncs the edge; refuse while the instance
+# is still running rather than fail with it stopped.
+- name: Check that the edge's files are writable
+  canasta_edge:
+    state: writable
+    instance_path: "{{ instance_path }}"
+  when:
+    - stop_check_edge | default(true) | bool
+
+- name: Check for running containers (Docker Compose)
+  ansible.builtin.command:
+    argv:
+      - "{{ inspect_command | default('docker') }}"
+      - ps
+      - --filter
+      - "label=com.docker.compose.project={{ instance_path | basename | lower }}"
+      - --format
+      - "{% raw %}{{.ID}}{% endraw %}"
+    chdir: "{{ instance_path }}"
+  register: _stop_compose_ps
+  changed_when: false
+  failed_when: false
+
+- name: Record whether the instance was running
+  ansible.builtin.set_fact:
+    _stop_was_running: >-
+      {{ _stop_compose_ps.rc != 0 or _stop_compose_ps.stdout | trim | length > 0 }}
+
+# Announced here so every caller (stop, restart, config set) gets the
+# message once.
+- name: Report stopping containers
+  ansible.builtin.debug:
+    msg: "Stopping containers..."
+  when: _stop_was_running | bool
+
+# Reconcile COMPOSE_PROFILES before `down`: docker compose down only tears
+# down services in the active profiles, so a drifted profile set would
+# leave a running container as an unmanaged orphan. The start path syncs
+# before `up`; syncing here too keeps `down` and `up` symmetric so a
+# restart recreates the whole intended set (and never strands a peer like
+# Varnish on a stale backend IP).
+- name: Reconcile COMPOSE_PROFILES before stop
+  ansible.builtin.include_tasks: sync_compose_profiles.yml
+
+# The same layers as start, so `down` tears down every service they
+# add; the start path regenerates them. No render here.
+- name: Build compose file arguments
+  ansible.builtin.include_tasks: compose_file_args.yml
+
+# podman-compose ignores COMPOSE_PROFILES from .env, so we must pass
+# --profile flags explicitly for `down` to tear down all profiled services.
+- name: Read COMPOSE_PROFILES from .env
+  canasta_env:
+    path: "{{ instance_path }}/.env"
+    state: read_all
+  register: _env_profiles_stop
+  no_log: true  # registers the whole .env, including passwords
+  when: compose_command is search('podman')
+
+- name: Build compose profile flags
+  ansible.builtin.set_fact:
+    _compose_profile_flags: >-
+      {{ (((_env_profiles_stop.variables.COMPOSE_PROFILES | default(''))
+         | split(',') | map('trim') | reject('equalto', '')
+         | map('regex_replace', '^', '--profile ')
+         | join(' '))
+         if compose_command is search('podman') else '') }}
+
+- name: Stop containers
+  ansible.builtin.command:
+    cmd: "{{ compose_command }} {{ _compose_files | join(' ') }} {{ _compose_profile_flags | default('') }} down"
+    chdir: "{{ instance_path }}"
+  changed_when: true

@@ -11,10 +11,10 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import _helpers  # noqa: E402
+import direct_commands
+from direct_commands import _helpers
 
-ORCH_STOP = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+ORCH_STOP = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                          "stop.yml")
 LIFECYCLE_STOP = os.path.join(REPO_ROOT, "roles", "instance_lifecycle",
                               "tasks", "stop.yml")
@@ -58,7 +58,7 @@ class TestFastPath:
                                      capsys):
         monkeypatch.setattr(_helpers, "_compose_containers_up",
                             lambda inst: False)
-        assert direct_commands.cmd_stop(ARGS) == 0
+        assert direct_commands.lifecycle.cmd_stop(ARGS) == 0
         assert capsys.readouterr().out.strip() == (
             "Instance 'test' is already stopped.")
         # `down` still sweeps exited and orphaned containers.
@@ -68,7 +68,7 @@ class TestFastPath:
                                           monkeypatch, capsys):
         monkeypatch.setattr(_helpers, "_compose_containers_up",
                             lambda inst: True)
-        assert direct_commands.cmd_stop(ARGS) == 0
+        assert direct_commands.lifecycle.cmd_stop(ARGS) == 0
         assert capsys.readouterr().out.strip() == "Instance 'test' stopped."
 
 
@@ -104,21 +104,18 @@ class TestComposeContainersUp:
 
 class TestAnsiblePath:
 
-    def _was_running(self, k8s, rc=0, stdout=""):
+    def _was_running(self, rc=0, stdout=""):
         task = _task(ORCH_STOP, "Record whether the instance was running")
-        result = {"rc": rc, "stdout": stdout}
         return _render(task["ansible.builtin.set_fact"]["_stop_was_running"],
-                       instance_is_k8s=k8s,
-                       _stop_k8s_replicas=result if k8s else {},
-                       _stop_compose_ps={} if k8s else result)
+                       _stop_compose_ps={"rc": rc, "stdout": stdout})
 
-    @pytest.mark.parametrize("k8s,rc,stdout,expected", [
-        (False, 0, "", "False"),
-        (False, 0, "abc123\n", "True"),
-        (False, 1, "", "True"),
+    @pytest.mark.parametrize("rc,stdout,expected", [
+        (0, "", "False"),
+        (0, "abc123\n", "True"),
+        (1, "", "True"),
     ])
-    def test_was_running(self, k8s, rc, stdout, expected):
-        assert self._was_running(k8s, rc, stdout) == expected
+    def test_was_running(self, rc, stdout, expected):
+        assert self._was_running(rc, stdout) == expected
 
     def test_checks_run_before_the_stopping_announcement(self):
         with open(ORCH_STOP) as f:

@@ -7,9 +7,9 @@
 # hash-directory level (0/, 1/, archive/, ...). A single leading images/
 # parent is elided. Files land in images/<wiki-id>/ — the per-wiki
 # $wgUploadDirectory ($MW_HOME/images/<id>, symlinked to the images
-# volume/PVC) — owned by www-data, matching create-storage-dirs.sh.
+# volume) — owned by www-data, matching create-storage-dirs.sh.
 #
-# Input: instance_path, instance_orchestrator, instance_id,
+# Input: instance_path, instance_id,
 #        import_wiki_id, import_images_path
 
 # On a local connection the tarball is already on the target host, so it
@@ -54,10 +54,8 @@
         ansible_remote_tmp: "{{ _import_images_host_tmp.path }}"
       when: not _import_images_local
 
-    # Orchestrator dispatch (docker compose cp vs kubectl cp) into the web
-    # container, which mounts the images volume/PVC.
     - name: Copy images tarball into the web container
-      ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/copy_into_container.yml"
+      ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/copy_into_container.yml"
       vars:
         copy_service: web
         copy_src: "{{ _import_images_src }}"
@@ -69,7 +67,7 @@
     # exec_long: a large media tree can take a while, so run detached + polled
     # (survives a controller-side SSH reset).
     - name: Extract images into the wiki's uploads dir (owned by www-data)
-      ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
+      ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/exec.yml"
       vars:
         exec_service: web
         exec_long: true
@@ -98,7 +96,7 @@
 
     - name: Clean up images tarball in the web container
       ansible.builtin.include_tasks:
-        file: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
+        file: "{{ canasta_root }}/roles/compose/tasks/exec.yml"
         apply:
           ignore_errors: true
       vars:

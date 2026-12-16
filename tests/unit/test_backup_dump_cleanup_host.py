@@ -12,10 +12,9 @@ import sys
 import pytest
 import yaml
 
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 CLEANUP = os.path.join(TASKS, "backup_cleanup_db_dumps.yml")
 RESTORE_INSTANCE = os.path.join(TASKS, "restore_instance.yml")
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
@@ -35,7 +34,6 @@ def _run_cleanup(tmp_path, inst, compose_command):
         "connection": "local",
         "gather_facts": False,
         "vars": {"instance_path": str(inst), "canasta_root": REPO_ROOT,
-                 "instance_orchestrator": "compose", **INSTANCE_IS_K8S_VARS,
                  "compose_command": compose_command,
                  "ansible_python_interpreter": sys.executable},
         "tasks": [{"ansible.builtin.include_tasks": CLEANUP}],

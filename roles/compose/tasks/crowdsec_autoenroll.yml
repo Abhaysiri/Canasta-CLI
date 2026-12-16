@@ -1,0 +1,46 @@
+---
+# Register CAPI + auto-enroll the CrowdSec bouncer, when CrowdSec is
+# enabled but no bouncer key is stored yet.
+#
+# Shared by the compose start path and the create first-start path so
+# every entry point brings up a fully-enforcing CrowdSec (engine +
+# community blocklist + bouncer) rather than an inert engine.
+#
+# bouncer_enroll is idempotent: it re-enrolls when forced, when the engine
+# has no bouncer registered, or when no key is stored, and is a silent
+# no-op otherwise (bouncer_enroll_auto suppresses its interactive hint).
+# It must run unconditionally (not gated on a stored key): the engine can
+# lose its bouncer registration while the key persists in .env, so a
+# re-enroll can be needed even though a key is present. bouncer_enroll
+# stores the new key before its own restart, so the re-entrant start sees
+# the bouncer already registered and no-ops — no recursion.
+#
+# Inputs: instance_id, instance_path
+
+- name: Read CrowdSec enablement and bouncer key for auto-enroll
+  canasta_env:
+    path: "{{ instance_path }}/.env"
+    state: read_all
+  register: _autoenroll_env
+  no_log: true  # registers the whole .env, including passwords
+
+- name: Register CAPI and enroll the CrowdSec bouncer when enabled
+  when: _autoenroll_env.variables.CANASTA_ENABLE_CROWDSEC | default('false', true) | lower == 'true'
+  block:
+
+    - name: Ensure CrowdSec is registered with the Central API
+      ansible.builtin.include_role:
+        name: crowdsec
+        tasks_from: ensure_capi.yml
+
+    - name: Auto-enroll the CrowdSec bouncer (re-enrolls if the engine lost it)
+      ansible.builtin.include_role:
+        name: crowdsec
+        tasks_from: bouncer_enroll.yml
+      vars:
+        bouncer_enroll_auto: true
+
+    - name: Enroll the CrowdSec bouncer for the HAProxy edge
+      ansible.builtin.include_role:
+        name: crowdsec
+        tasks_from: spoa_enroll.yml

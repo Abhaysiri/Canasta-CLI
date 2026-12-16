@@ -22,10 +22,9 @@
     state: current
     instance_id: "{{ instance_id }}"
     instance_path: "{{ instance_path }}"
-  when: not (instance_is_k8s | bool)
 
 - name: Refuse a paused instance
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/refuse_paused.yml"
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/compose/tasks/refuse_paused.yml"
 
 - name: Set item directory
   ansible.builtin.set_fact:
@@ -164,6 +163,15 @@
       {{ _remove_absent | join(', ') }}
   when: _remove_absent | length > 0
 
+# The running web container loads an override's copy, and fails every
+# request once the copy is gone. Web stays stopped until it is replaced
+# below; its replacement runs the composer refresh as it starts.
+- name: "Stop web while the overriding {{ _item_type }} are removed"
+  ansible.builtin.include_role:
+    name: compose
+    tasks_from: stop_web.yml
+  when: _remove_overrides | length > 0
+
 - name: "Remove present {{ _item_type }}"
   when: _remove_present | length > 0
   block:
@@ -264,10 +272,10 @@
   register: _composer_local
 
 # A stopped web container runs composer when it starts, which the start
-# below does on Compose.
+# below does.
 - name: Check whether web is running for the composer refresh
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: check_running.yml
   when: _composer_paths | length > 0
 
@@ -275,33 +283,7 @@
   when:
     - _composer_paths | length > 0
     - _container_running | bool
-  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/orchestrator/tasks/exec.yml"
-  vars:
-    exec_service: web
-    # An image with /update-composer-deps.sh keeps the bundled include list
-    # itself and treats config/composer.local.json as the operator's additions
-    # only; the script merges the two and records a failure in
-    # composer-update.failed.
-    exec_command: >-
-      if [ -x /update-composer-deps.sh ]; then
-      /update-composer-deps.sh; rc=$?;
-      if [ -f /mediawiki/config/persistent/composer-update.failed ]; then
-      echo "composer-update.failed: $(head -n 1 /mediawiki/config/persistent/composer-update.failed)" >&2;
-      [ $rc -ne 0 ] || rc=1;
-      fi;
-      exit $rc;
-      else
-      if [ -f /mediawiki/config/composer.local.json ]; then
-      cp /mediawiki/config/composer.local.json /var/www/mediawiki/w/composer.local.json; fi;
-      cd /var/www/mediawiki/w &&
-      composer update --no-dev --no-interaction;
-      fi
-    exec_long: true
-    # Best-effort: a composer dependency conflict must not abort the whole
-    # command. rx_fail only applies while exec_long is true (the command then
-    # runs through resilient_exec.yml, which honors it and still records
-    # exec_result so the caller can revert + warn).
-    rx_fail: false
+  ansible.builtin.include_tasks: "{{ canasta_root }}/roles/extensions_skins/tasks/_composer_update.yml"
 
 - name: "Warn if composer refresh failed after removal"
   when:
@@ -387,12 +369,11 @@
 
 - name: Ensure containers are running (the monitor unlinks removed items)
   ansible.builtin.include_role:
-    name: orchestrator
+    name: compose
     tasks_from: start.yml
   vars:
     start_quiet_when_running: true
   when:
-    - not (instance_is_k8s | bool)
     - _remove_overrides | length == 0
     - >-
       _remove_present | length > 0
@@ -400,10 +381,10 @@
       or _composer_local.changed | default(false) | bool
 
 # The web container's caches still hold the removed copy's code.
-- name: "Restart the instance to load the bundled {{ _item_type }} again"
+- name: "Replace web to load the bundled {{ _item_type }} again"
   ansible.builtin.include_role:
     name: instance_lifecycle
-    tasks_from: restart.yml
+    tasks_from: recreate_web.yml
   when: _remove_overrides | length > 0
 
 # With nothing present, the absent-items report above already says so.

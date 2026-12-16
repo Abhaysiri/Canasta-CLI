@@ -27,7 +27,6 @@ from canasta_schedule import (
     validate_entry,
     validate_name,
 )
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
@@ -183,7 +182,7 @@ def _play(tmp_path, tasks, play_vars, env_extra=None):
     play = tmp_path / "play.yml"
     play.write_text(yaml.safe_dump([{
         "hosts": "localhost", "connection": "local", "gather_facts": False,
-        "vars": dict(INSTANCE_IS_K8S_VARS, canasta_root=REPO_ROOT,
+        "vars": dict(canasta_root=REPO_ROOT,
                      ansible_python_interpreter=sys.executable,
                      **play_vars),
         "tasks": tasks,
@@ -426,7 +425,7 @@ def _includes_sync(task):
 
 
 def test_pull_compose_resyncs_when_the_file_changed():
-    hits = [t for t in _tasks("roles", "gitops", "tasks", "pull_compose.yml")
+    hits = [t for t in _tasks("roles", "gitops", "tasks", "_pull.yml")
             if _includes_sync(t)]
     assert hits and "config/schedules.yml" in str(hits[0]["when"])
 

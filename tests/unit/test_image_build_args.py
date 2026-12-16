@@ -19,9 +19,9 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
 
-import canasta  # noqa: E402
-import direct_commands  # noqa: E402
-from canasta_images import (  # noqa: E402
+import canasta
+import direct_commands
+from canasta_images import (
     canasta_build_arg_keys,
     canasta_set_build_args,
     canasta_unset_build_args,
@@ -136,20 +136,20 @@ class TestListBuildArgs:
     def test_prints_each_recorded_arg(self, tmp_path, monkeypatch, capsys):
         _write_registry(tmp_path, monkeypatch, buildFrom="/src",
                         buildArgs=["BASE_IMAGE=x:1", "FOO=bar"])
-        rc = direct_commands.cmd_image_build_args(SimpleNamespace(id="site"))
+        rc = direct_commands.image.cmd_image_build_args(SimpleNamespace(id="site"))
         assert rc == 0
         assert capsys.readouterr().out == "BASE_IMAGE=x:1\nFOO=bar\n"
 
     def test_reports_none_recorded(self, tmp_path, monkeypatch, capsys):
         _write_registry(tmp_path, monkeypatch, buildFrom="/src")
-        rc = direct_commands.cmd_image_build_args(SimpleNamespace(id="site"))
+        rc = direct_commands.image.cmd_image_build_args(SimpleNamespace(id="site"))
         assert rc == 0
         assert "No build arguments recorded for 'site'." in capsys.readouterr().out
 
     def test_refuses_an_instance_not_built_from_source(
             self, tmp_path, monkeypatch, capsys):
         _write_registry(tmp_path, monkeypatch)
-        rc = direct_commands.cmd_image_build_args(SimpleNamespace(id="site"))
+        rc = direct_commands.image.cmd_image_build_args(SimpleNamespace(id="site"))
         assert rc == 1
         assert "not built from source" in capsys.readouterr().err
 
@@ -200,7 +200,7 @@ def _run(tmp_path, playbook, extra, record=None, **stub):
         tasks = [t for t in yaml.safe_load(f)
                  if t.get("name") != "Resolve instance"]
     play_vars = {
-        "canasta_root": REPO_ROOT, "instance_is_k8s": False,
+        "canasta_root": REPO_ROOT,
         "instance_id": "site", "instance_path": str(site),
         "inspect_command": "docker",
         "canasta_default_image": "ghcr.io/canastawiki/canasta:3.5.29",
@@ -363,9 +363,9 @@ def test_the_change_is_recorded_on_the_controller():
         record["name"])
 
 
-def test_tasks_after_the_restart_do_not_read_container_running():
-    # The restart re-checks _container_running after stopping the
-    # instance, so the restart and the report use the value from before.
+def test_tasks_after_replacing_web_do_not_read_container_running():
+    # Replacing web re-checks _container_running, so the replacement and
+    # the report use the value from before.
     with open(APPLY) as f:
         tasks = yaml.safe_load(f)
     names = [t["name"] for t in tasks]

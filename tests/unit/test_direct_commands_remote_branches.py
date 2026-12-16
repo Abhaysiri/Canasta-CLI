@@ -1,16 +1,15 @@
-"""wiki check, maintenance wiki targeting, and the remote / K8s branches of
-the direct-command helpers, gitops status/diff and rebuild."""
+"""wiki check, maintenance wiki targeting, and the remote branches of the
+direct-command helpers, gitops status/diff and rebuild."""
 
 import os
-import subprocess
 import sys
 import types
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-from direct_commands import _helpers, gitops, maintenance, rebuild  # noqa: E402
-from direct_commands import wiki_check  # noqa: E402
+from direct_commands import _helpers, gitops, maintenance, rebuild
+from direct_commands import wiki_check
 
 
 @pytest.fixture(autouse=True)
@@ -292,7 +291,7 @@ class TestMaintenanceUpdateRc:
         assert "failed" not in captured.out + captured.err
 
 
-# --- _helpers remote / K8s branches -----------------------------------------
+# --- _helpers remote branches -----------------------------------------------
 
 
 class _Completed:
@@ -300,55 +299,6 @@ class _Completed:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
-
-
-class TestWriteRemoteOrLocalFile:
-    def test_remote_pipes_content_through_ssh_cat(self, monkeypatch):
-        calls = []
-
-        def fake_run(argv, **kw):
-            calls.append((argv, kw))
-            return _Completed(0)
-        monkeypatch.setattr(_helpers.subprocess, "run", fake_run)
-        ok = _helpers._write_remote_or_local_file(
-            "/srv/my site/.env", "remote1", "A=1\n")
-        assert ok is True
-        argv, kw = calls[0]
-        assert argv == ["ssh", "remote1", "cat > '/srv/my site/.env'"]
-        assert kw["input"] == "A=1\n"
-        assert kw["text"] is True
-
-    def test_remote_uses_hosts_yml_target(self, monkeypatch, tmp_path):
-        cfg = tmp_path / "cfg"
-        cfg.mkdir()
-        (cfg / "hosts.yml").write_text(
-            "all:\n  hosts:\n    node1:\n"
-            "      ansible_host: 10.0.0.5\n      ansible_user: ubuntu\n")
-        calls = []
-        monkeypatch.setattr(
-            _helpers.subprocess, "run",
-            lambda argv, **kw: calls.append(argv) or _Completed(0))
-        assert _helpers._write_remote_or_local_file("/x", "node1", "c")
-        assert calls[0][-2] == "ubuntu@10.0.0.5"
-
-    def test_remote_nonzero_reports_stderr(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            _helpers.subprocess, "run",
-            lambda argv, **kw: _Completed(1, stderr="Permission denied\n"))
-        assert _helpers._write_remote_or_local_file(
-            "/srv/x", "remote1", "c") is False
-        assert ("Error writing remote /srv/x: Permission denied"
-                in capsys.readouterr().err)
-
-    @pytest.mark.parametrize("exc", [
-        subprocess.TimeoutExpired("ssh", 30), OSError("no ssh")])
-    def test_remote_exception(self, monkeypatch, capsys, exc):
-        def boom(argv, **kw):
-            raise exc
-        monkeypatch.setattr(_helpers.subprocess, "run", boom)
-        assert _helpers._write_remote_or_local_file(
-            "/srv/x", "remote1", "c") is False
-        assert "Error writing remote /srv/x" in capsys.readouterr().err
 
 
 class TestExecInContainerRemote:
@@ -376,19 +326,19 @@ class _FakePopen:
         self.kw = kw
         self._rc = (_FakePopen.returncodes.pop(0)
                     if _FakePopen.returncodes else 0)
-        self.stdout = _Lines(["line1\n", "line2\n"])
+        self.stdout = _Chunks([b"line1\n", b"line2\n"])
         _FakePopen.instances.append(self)
 
     def wait(self, timeout=None):
         return self._rc
 
 
-class _Lines:
-    def __init__(self, lines):
-        self._lines = list(lines)
+class _Chunks:
+    def __init__(self, chunks):
+        self._chunks = list(chunks)
 
-    def readline(self):
-        return self._lines.pop(0) if self._lines else ""
+    def read1(self, size=-1):
+        return self._chunks.pop(0) if self._chunks else b""
 
 
 class TestStreamInContainer:

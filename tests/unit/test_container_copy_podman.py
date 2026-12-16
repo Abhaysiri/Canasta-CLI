@@ -14,8 +14,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
 COPY_FILES = (
-    "roles/orchestrator/tasks/copy_into_container.yml",
-    "roles/orchestrator/tasks/copy_from_container.yml",
+    "roles/compose/tasks/copy_into_container.yml",
+    "roles/compose/tasks/copy_from_container.yml",
 )
 
 
@@ -42,7 +42,7 @@ class TestNoComposeCp:
                     offenders.append(os.path.relpath(path, REPO_ROOT))
         assert not offenders, (
             "podman-compose has no `cp`; copy through "
-            "roles/orchestrator/tasks/copy_into_container.yml or "
+            "roles/compose/tasks/copy_into_container.yml or "
             "copy_from_container.yml instead: %s" % offenders
         )
 
@@ -73,7 +73,7 @@ class TestCopyTasksHandlePodman:
             assert "_copy_podman_ps.stdout_lines[0]" in facts["_copy_target"], rel
             assert "copy_service" in facts["_copy_target"], rel
 
-            copy = self._task(rel, "container (Compose)")
+            copy = self._task(rel, "Copy file ")
             cmd = copy["ansible.builtin.command"]["cmd"]
             assert cmd.startswith("{{ _copy_cli }} cp "), rel
             assert "_copy_target + ':'" in cmd, rel

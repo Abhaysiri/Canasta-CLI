@@ -4,8 +4,7 @@ non-fast-forward rejection into canasta-native guidance, not leak the raw
 
 Each push path must: register the push result and not abort on it
 (failed_when: false), then, on a 'non-fast-forward'/'rejected' stderr, fail
-with guidance that points at `canasta gitops pull` (never raw git). Applies to
-both the Compose and Kubernetes push paths.
+with guidance that points at `canasta gitops pull` (never raw git).
 """
 
 import os
@@ -14,8 +13,7 @@ import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 PUSH_FILES = [
-    os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "push_compose.yml"),
-    os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "push_kubernetes.yml"),
+    os.path.join(REPO_ROOT, "roles", "gitops", "tasks", "_push.yml"),
 ]
 
 

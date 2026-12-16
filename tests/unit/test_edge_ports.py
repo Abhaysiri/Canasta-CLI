@@ -15,16 +15,15 @@ import sys
 import pytest
 import yaml
 
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import _helpers, doctor  # noqa: E402
+from direct_commands import _helpers, doctor
 
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
 CONFIG_TASKS = os.path.join(REPO_ROOT, "roles", "config", "tasks")
-ORCH_TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+ORCH_TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 ENVFILE = os.path.join(REPO_ROOT, "roles", "create", "tasks", "_envfile.yml")
 ADD = os.path.join(REPO_ROOT, "playbooks", "add.yml")
 
@@ -44,8 +43,7 @@ def _play(tmp_path, tasks, extra_vars, expect_fail=False):
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
-        "vars": dict(INSTANCE_IS_K8S_VARS, instance_orchestrator="compose",
-                     canasta_root=REPO_ROOT,
+        "vars": dict(canasta_root=REPO_ROOT,
                      ansible_python_interpreter=sys.executable, **extra_vars),
         "tasks": tasks,
     }]))
@@ -153,7 +151,8 @@ def test_doctor_names_the_edge_ca_for_an_internal_certificate():
     entries = [("example.com", "CN=Canasta edge CA", "Jan 19 00:00:00 2029 GMT",
                 "CN=example.com")]
     out = "\n".join(doctor._origin_tls_lines_from_entries(
-        "one", entries, now, tls_internal=True, edge=True))
+        "one", entries, now,
+        internal_names={"example.com": "TLS_MODE=internal"}))
     assert "OK (the edge's internal CA — TLS_MODE=internal" in out
 
 
@@ -162,6 +161,6 @@ def test_doctor_warns_when_the_edge_has_no_public_certificate():
     entries = [("example.com", "CN=Canasta edge CA", "Jan 19 00:00:00 2029 GMT",
                 "CN=example.com")]
     out = "\n".join(doctor._origin_tls_lines_from_entries(
-        "one", entries, now, tls_internal=False, edge=True))
+        "one", entries, now))
     assert "WARN — served by the edge's internal CA" in out
     assert "Caddy" not in out

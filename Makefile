@@ -1,4 +1,4 @@
-.PHONY: test-unit test-unit-k8s test-integration test lint docs validate validate-ci-coverage validate-wiki audit-coverage refresh-extension-json clean build-info
+.PHONY: test-unit test-integration test lint docs validate validate-ci-coverage validate-wiki audit-coverage refresh-extension-json clean build-info
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
@@ -24,13 +24,8 @@ venv: $(VENV)/bin/activate
 # PYTEST_ARGS="-n 0" to run serially, for example when debugging one test.
 PYTEST_ARGS ?= -n auto
 
-# Kubernetes support is deprecated, so its tests live apart in
-# tests/unit/k8s and test-unit leaves them out. CI runs both.
 test-unit: venv
-	$(PYTEST) tests/unit/ --ignore=tests/unit/k8s -v $(PYTEST_ARGS)
-
-test-unit-k8s: venv
-	$(PYTEST) tests/unit/k8s/ -v $(PYTEST_ARGS)
+	$(PYTEST) tests/unit/ -v $(PYTEST_ARGS)
 
 # Integration tests call ./canasta commands as subprocesses. Requires
 # git-crypt and a container runtime (Docker or Podman). Pass a test name
@@ -39,13 +34,13 @@ test-unit-k8s: venv
 test-integration: venv
 	$(PYTHON) tests/integration/run_tests.py
 
-test: test-unit test-unit-k8s
+test: test-unit
 
 # --- Linting -----------------------------------------------------------------
 
-# --offline makes ansible-lint use ANSIBLE_HOME as its cache and write the
-# mock_modules into its collections, which by default is the operator's real
-# ~/.ansible. Point both at a throwaway directory.
+# --offline makes ansible-lint use ANSIBLE_HOME as its cache, which by
+# default is the operator's real ~/.ansible. Point it and the collections
+# path at a throwaway directory.
 lint: venv
 	$(YAMLLINT) --strict meta/ roles/ playbooks/ inventory/ canasta.yml
 	$(RUFF) check .
@@ -66,9 +61,8 @@ validate: venv
 	$(PYTHON) scripts/validate_ci_test_coverage.py
 
 # Report integration tests that no workflow runs, so a test cannot sit in
-# the registry asserting behavior that changed underneath it. Separate
-# from 'validate' until the current backlog is triaged (see the tracking
-# issue) — wire it in once the list is empty or exempted.
+# the registry asserting behavior that changed underneath it. 'validate'
+# runs it too.
 validate-ci-coverage: venv
 	$(PYTHON) scripts/validate_ci_test_coverage.py
 

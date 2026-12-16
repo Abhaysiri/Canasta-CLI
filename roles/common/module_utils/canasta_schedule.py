@@ -29,7 +29,7 @@ _CRON_RE = re.compile(r"^[0-9A-Za-z*/,-]+([ \t]+[0-9A-Za-z*/,-]+){4}\Z")
 _SERVICE_RE = re.compile(r"^[a-z0-9]([a-z0-9_.-]*[a-z0-9])?\Z")
 _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
 # cron runs jobs with PATH=/usr/bin:/bin, which lacks the tools canasta runs
-# from /usr/local/bin (kubectl, as k3s installs it).
+# from /usr/local/bin (canasta itself, as get-canasta.sh installs it).
 CRON_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -110,18 +110,6 @@ def dump(schedules):
         entry = schedules[name]
         out[name] = {k: entry[k] for k in ENTRY_KEYS if k in entry}
     return yaml.safe_dump(out, default_flow_style=False, sort_keys=False)
-
-
-def parse_hosts(value):
-    """A comma-separated --gitops-hosts value as a list, or None."""
-    if value is None:
-        return None
-    if isinstance(value, list):
-        items = value
-    else:
-        items = str(value).split(",")
-    items = [h.strip() for h in items if h and h.strip()]
-    return items or None
 
 
 def is_active(entry, gitops_hostname):

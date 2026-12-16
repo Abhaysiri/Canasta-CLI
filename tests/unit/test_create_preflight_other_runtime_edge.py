@@ -20,7 +20,7 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 PREFLIGHT = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "create_preflight.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "create_preflight.yml")
 
 # Answers like Podman's API when it is reached through DOCKER_HOST, and
 # like a Docker daemon with an edge only on the socket FAKE_EDGE_SOCKET.
@@ -37,20 +37,11 @@ fi
 """
 
 
-def _find(tasks, name):
-    for task in tasks:
-        if task.get("name") == name:
-            return task
-        found = _find(task.get("block") or [], name)
-        if found:
-            return found
-    return None
-
-
 def _command(compose_command):
     with open(PREFLIGHT) as f:
-        task = _find(yaml.safe_load(f),
-                     "Look for an edge in the other container runtime")
+        tasks = yaml.safe_load(f)
+    task = next(t for t in tasks
+                if t.get("name") == "Look for an edge in the other container runtime")
     env = jinja2.Environment()
     env.tests["search"] = lambda value, pattern: re.search(pattern, value) is not None
     context = {"compose_command": compose_command}

@@ -1,0 +1,66 @@
+---
+# Decide where database administration runs and how it logs in.
+#
+# Bundled database: the db container, as root with its own
+# $MYSQL_ROOT_PASSWORD, so nothing depends on the credentials the web
+# container holds. External database: there is no db container, so the web
+# container, as the .env MYSQL_USER. The web container holds only
+# MediaWiki's own account, so the administrator's credentials are read from
+# .env and passed into each command (canasta_dotenv_exec).
+#
+# Input: instance_path, compose_command
+# Output:
+#   _db_admin_service - the service to run in (db or web)
+#   _db_admin_pwd     - the MYSQL_PWD assignment, and
+#   _db_admin_args    - the client's host, port and user arguments, used inside
+#                       that service as
+#                       `{{ _db_admin_pwd }} mariadb {{ _db_admin_args }}`
+#   _db_admin_exec    - host command prefix that runs a command in that
+#                       service with stdin attached, from the instance
+#                       directory, e.g. `{{ _db_admin_exec }} sh -c '...'`
+#   _db_admin_dotenv  - the .env values the command needs passed in; give it
+#                       to exec.yml as exec_dotenv when running in
+#                       _db_admin_service through exec.yml
+
+- name: Read the database settings from .env
+  canasta_env:
+    path: "{{ instance_path }}/.env"
+    state: read_all
+  register: _db_admin_env
+  no_log: true  # registers the whole .env, including passwords
+
+# podman-compose ignores COMPOSE_PROFILES from .env, so `exec` needs the
+# profiles passed explicitly to find a profile-gated service.
+- name: Choose the database administration target
+  ansible.builtin.set_fact:
+    _db_admin_service: "{{ 'web' if _db_admin_external | bool else 'db' }}"
+    _db_admin_dotenv: "{{ _db_admin_passed | default({}, true) }}"
+    _db_admin_pwd: >-
+      {{ 'MYSQL_PWD="$CANASTA_DB_ADMIN_PASSWORD"' if _db_admin_passed
+         else 'MYSQL_PWD="$MYSQL_PASSWORD"' if _db_admin_external | bool
+         else 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD"' }}
+    _db_admin_args: >-
+      {{ '-h "${MYSQL_HOST:-db}" -P "${MYSQL_PORT:-3306}" -u "$CANASTA_DB_ADMIN_USER"'
+         if _db_admin_passed
+         else '-h "${MYSQL_HOST:-db}" -P "${MYSQL_PORT:-3306}" -u "${MYSQL_USER:-root}"'
+         if _db_admin_external | bool
+         else '-u root' }}
+    _db_admin_exec: >-
+      {{ _db_admin_passed | canasta_dotenv_exec }}
+      {{ compose_command }}
+      {{ (_db_admin_env.variables.COMPOSE_PROFILES | default(''))
+         | split(',') | map('trim') | reject('equalto', '')
+         | map('regex_replace', '^', '--profile ') | join(' ')
+         if compose_command is search('podman') else '' }}
+      exec -T
+      {{ _db_admin_passed | list | map('regex_replace', '^', '-e ') | join(' ') }}
+      {{ 'web' if _db_admin_external | bool else 'db' }}
+  vars:
+    _db_admin_external: >-
+      {{ (_db_admin_env.variables.USE_EXTERNAL_DB | default('false'))
+         | string | lower == 'true' }}
+    _db_admin_passed: >-
+      {{ {'CANASTA_DB_ADMIN_USER': 'MYSQL_USER',
+          'CANASTA_DB_ADMIN_PASSWORD': 'MYSQL_PASSWORD'}
+         if _db_admin_external | bool
+         else {} }}

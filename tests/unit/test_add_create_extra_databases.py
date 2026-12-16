@@ -19,7 +19,7 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-from canasta_databases import canasta_extra_dump_plan  # noqa: E402
+from canasta_databases import canasta_extra_dump_plan
 
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
 ADD = os.path.join(REPO_ROOT, "playbooks", "add.yml")
@@ -72,7 +72,7 @@ class TestPlan:
 def _stub_root(tmp_path):
     """A canasta_root whose db_admin, exec and container copy only log."""
     log = tmp_path / "log"
-    tasks = tmp_path / "root" / "roles" / "orchestrator" / "tasks"
+    tasks = tmp_path / "root" / "roles" / "compose" / "tasks"
     tasks.mkdir(parents=True)
     (tasks / "db_admin.yml").write_text(yaml.safe_dump([{
         "ansible.builtin.set_fact": {
@@ -237,12 +237,12 @@ class TestAdd:
         assert "WARNING" not in proc.stdout
         assert "Wiki 'docs' added to instance 'inst'." in proc.stdout
 
-    def test_declared_before_the_restart_and_gitops_capture(self):
+    def test_declared_before_the_converge_and_gitops_capture(self):
         with open(ADD) as f:
             names = [t.get("name") for t in yaml.safe_load(f)]
         declare = names.index("Declare the imported extra databases for the wiki")
         assert names.index("Add wiki to wikis.yaml") < declare
-        assert declare < names.index("Restart instance")
+        assert declare < names.index("Apply the new wiki to the running instance")
         assert declare < names.index("Capture the new wiki for gitops")
 
 

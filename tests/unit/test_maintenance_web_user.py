@@ -18,13 +18,13 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import _helpers, maintenance  # noqa: E402
+import direct_commands
+from direct_commands import _helpers, maintenance
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-import canasta_dotenv  # noqa: E402
+import canasta_dotenv
 
-EXEC_YML = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+EXEC_YML = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                         "exec.yml")
 RUN_UPDATE_PHP_YML = os.path.join(REPO_ROOT, "roles", "mediawiki", "tasks",
                                   "run_update_php.yml")
@@ -44,8 +44,8 @@ class _FakePopen:
 
 
 class _NoLines:
-    def readline(self):
-        return ""
+    def read1(self, size=-1):
+        return b""
 
 
 @pytest.fixture
@@ -163,7 +163,7 @@ def recorded(monkeypatch):
 
 class TestMaintenanceCommandsPassWebUser:
     def test_script_runs_as_web_user(self, recorded):
-        direct_commands.cmd_maintenance_script(
+        direct_commands.maintenance.cmd_maintenance_script(
             _args(script_args=["refreshLinks.php"]))
         assert recorded == [
             ("php maintenance/run.php refreshLinks.php --wiki='main'",
@@ -171,7 +171,7 @@ class TestMaintenanceCommandsPassWebUser:
         ]
 
     def test_extension_script_runs_as_web_user(self, recorded):
-        direct_commands.cmd_maintenance_extension(
+        direct_commands.maintenance.cmd_maintenance_extension(
             _args(script_args=["SemanticMediaWiki:rebuildData.php"]))
         assert recorded == [
             ("php maintenance/run.php SemanticMediaWiki:rebuildData.php "
@@ -179,7 +179,7 @@ class TestMaintenanceCommandsPassWebUser:
         ]
 
     def test_update_runs_every_php_step_as_web_user(self, recorded):
-        direct_commands.cmd_maintenance_update(_args())
+        direct_commands.maintenance.cmd_maintenance_update(_args())
         users = {}
         for command, user in recorded:
             for step in ("update.php", "runJobs.php", "run.php eval",
@@ -194,8 +194,8 @@ class TestMaintenanceCommandsPassWebUser:
         }
 
     def test_listings_keep_the_default_user(self, recorded):
-        direct_commands.cmd_maintenance_script(_args())
-        direct_commands.cmd_maintenance_extension(_args())
+        direct_commands.maintenance.cmd_maintenance_script(_args())
+        direct_commands.maintenance.cmd_maintenance_extension(_args())
         assert [u for _, u in recorded] == [None, None]
 
 
@@ -203,7 +203,7 @@ def _render_compose_exec(extra):
     with open(EXEC_YML) as f:
         tasks = yaml.safe_load(f)
     build = next(t for t in tasks
-                 if t.get("name") == "Build exec command (Compose)")
+                 if t.get("name") == "Build exec command")
     template = build["ansible.builtin.set_fact"]["_exec_full_cmd"]
     return _render(template, extra)
 

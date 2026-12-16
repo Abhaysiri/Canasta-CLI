@@ -4,7 +4,6 @@ On an external database there is no db service, so installing, importing
 and dropping a wiki's databases go through the web container as the
 operator's account. remove drops the extra databases the wiki declares
 (not ones another wiki shares) and says so when it cannot drop them.
-Kubernetes create refuses a MediaWiki account other than root.
 """
 
 import json
@@ -14,7 +13,6 @@ import sys
 
 import yaml
 
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ADD = os.path.join(REPO_ROOT, "playbooks", "add.yml")
@@ -47,7 +45,7 @@ def _run_play(tmp_path, play_vars, tasks):
         "hosts": "localhost",
         "connection": "local",
         "gather_facts": False,
-        "vars": dict(INSTANCE_IS_K8S_VARS, **play_vars),
+        "vars": dict(**play_vars),
         "tasks": tasks,
     }]))
     env = dict(
@@ -82,7 +80,7 @@ class TestAdd:
     def test_import_runs_where_db_admin_says(self):
         tasks = _load(IMPORT_DB)
         assert tasks[0]["ansible.builtin.include_tasks"].endswith(
-            "/roles/orchestrator/tasks/db_admin.yml")
+            "/roles/compose/tasks/db_admin.yml")
         for t in _walk(tasks):
             v = t.get("vars") or {}
             if "exec_service" in v:
@@ -117,7 +115,7 @@ exit 1
 
 def _stub_root(tmp_path):
     """A canasta_root whose db_admin.yml and exec.yml run locally."""
-    tasks = tmp_path / "root" / "roles" / "orchestrator" / "tasks"
+    tasks = tmp_path / "root" / "roles" / "compose" / "tasks"
     tasks.mkdir(parents=True)
     (tasks / "db_admin.yml").write_text(yaml.safe_dump([{
         "ansible.builtin.set_fact": {

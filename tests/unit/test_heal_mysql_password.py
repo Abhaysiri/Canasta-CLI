@@ -26,13 +26,13 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 HEAL = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "heal_mysql_password.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "heal_mysql_password.yml")
 CHECK = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "check_mysql_password.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "check_mysql_password.yml")
 START = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "start.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "start.yml")
 COMPOSE = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "files", "compose",
+    REPO_ROOT, "roles", "compose", "files", "compose",
     "docker-compose.yml")
 
 
@@ -113,16 +113,12 @@ class TestItHealsWhenThereIsNothingToLoseAccessTo:
 class TestItRunsBeforeAnythingStarts:
     def test_start_includes_it(self):
         with open(START) as f:
-            play = next(p for p in yaml.safe_load(f)
-                        if "Docker Compose" in str(p.get("name", "")))
-        names = [t.get("name") for t in play["block"]]
+            names = [t.get("name") for t in yaml.safe_load(f)]
         assert "Heal a missing database password" in names
 
     def test_it_precedes_the_containers_coming_up(self):
         with open(START) as f:
-            play = next(p for p in yaml.safe_load(f)
-                        if "Docker Compose" in str(p.get("name", "")))
-        names = [t.get("name") for t in play["block"]]
+            names = [t.get("name") for t in yaml.safe_load(f)]
         assert (names.index("Heal a missing database password")
                 < names.index("Start containers"))
 

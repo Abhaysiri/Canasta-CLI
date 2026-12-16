@@ -22,8 +22,9 @@ import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-from canasta_containers import container_started_epoch  # noqa: E402
-TASK = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks",
+from canasta_containers import container_started_epoch
+from _reconcile_tasks import APPLY_CONFIG, reconcile_tasks
+TASK = os.path.join(REPO_ROOT, "roles", "compose", "tasks",
                     "restart_db_for_mycnf.yml")
 RECONCILE = os.path.join(REPO_ROOT, "roles", "instance_lifecycle", "tasks",
                          "reconcile.yml")
@@ -96,7 +97,7 @@ def _run(tmp_path, mtime, started, cid="abc123", mycnf=True,
         "connection": "local",
         "gather_facts": False,
         "vars": {"instance_path": str(inst), "canasta_root": REPO_ROOT,
-                 "instance_is_k8s": False, "inspect_command": str(docker),
+                 "inspect_command": str(docker),
                  "compose_command": str(compose),
                  "ansible_python_interpreter": sys.executable},
         "tasks": [
@@ -190,8 +191,7 @@ def _tasks_from(task):
 
 class TestReconcileWiring:
     def _froms(self):
-        with open(RECONCILE) as f:
-            return [_tasks_from(t) for t in yaml.safe_load(f)]
+        return [_tasks_from(t) for t in reconcile_tasks()]
 
     def test_reconcile_restarts_db_for_mycnf_after_converge(self):
         froms = self._froms()
@@ -199,7 +199,7 @@ class TestReconcileWiring:
         assert froms.index("restart_db_for_mycnf.yml") > froms.index("start.yml")
 
     def test_restart_precedes_the_database_check(self):
-        with open(RECONCILE) as f:
+        with open(APPLY_CONFIG) as f:
             text = f.read()
         assert text.index("restart_db_for_mycnf.yml") < text.index(
             "warn_missing_wiki_databases.yml")

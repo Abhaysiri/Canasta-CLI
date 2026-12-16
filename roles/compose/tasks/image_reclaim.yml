@@ -1,0 +1,104 @@
+---
+# Reclaim container image storage on the host this play is connected to.
+#
+# Inputs:
+#   _reclaim_host_name  registry host string ('localhost' or 'user@host'),
+#                       naming the host whose instances are consulted
+#   reclaim_dry_run     report what would be removed and remove nothing
+#
+# Volumes are never touched.
+#
+# An image reference recorded in the .env of an instance registered on this
+# host is kept whether or not that instance is running. Neither runtime's own
+# notion of "in use" covers a stopped instance: `canasta stop` runs `docker
+# compose down`, removing the containers. The recorded pins are the durable
+# record, so they decide what stays.
+#
+# Shared by `canasta image prune` and `canasta upgrade --purge`.
+
+# Deliberately unfiltered. The registry stores a canonical 'user@fqdn' host,
+# while --host is whatever the operator typed — often an SSH alias that
+# matches nothing, which would silently empty the pin set and protect
+# nothing. The pins are a safety list, so an image any registered instance
+# records is kept here; the cost of keeping one extra tag is a re-pull
+# avoided, the cost of missing one is a live instance's image deleted.
+- name: Find every registered instance
+  canasta_registry:
+    state: query_all
+  delegate_to: canasta_controller
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: _reclaim_instances
+
+# Every .env key whose value names a container image. A reference any
+# instance on this host records is kept, running or not.
+- name: Name the .env keys that hold an image reference
+  ansible.builtin.set_fact:
+    _reclaim_image_keys:
+      - CANASTA_IMAGE
+      - CANASTA_CADDY_IMAGE
+
+- name: Read the images each instance is pinned to
+  canasta_env:
+    path: "{{ _reclaim_inst.value.path }}/.env"
+    state: read_all
+  loop: "{{ _reclaim_instances.instances | default({}) | dict2items }}"
+  loop_control:
+    loop_var: _reclaim_inst
+    label: "{{ _reclaim_inst.key }}"
+  register: _reclaim_pin_reads
+  # read_all registers the whole .env, every password in it included.
+  no_log: true
+  changed_when: false
+  failed_when: false
+
+# An instance whose .env could not be read contributes no variables, so it is
+# dropped rather than adding empty strings that match nothing.
+- name: Collect the pinned image references
+  ansible.builtin.set_fact:
+    _reclaim_pinned: >-
+      {{ _reclaim_pin_reads.results | default([])
+         | selectattr('variables', 'defined')
+         | map(attribute='variables')
+         | map('dict2items')
+         | flatten
+         | selectattr('key', 'in', _reclaim_image_keys)
+         | map(attribute='value')
+         | reject('equalto', '')
+         | list | unique }}
+
+- name: Probe for a working Docker daemon
+  ansible.builtin.command:
+    cmd: docker info --format '{% raw %}{{.ServerVersion}}{% endraw %}'
+  register: _reclaim_docker
+  changed_when: false
+  failed_when: false
+
+- name: Probe for Podman
+  ansible.builtin.command:
+    cmd: podman info --format '{% raw %}{{.Version.Version}}{% endraw %}'
+  register: _reclaim_podman
+  changed_when: false
+  failed_when: false
+
+# Each runtime has its own image store, and a host may carry both.
+- name: Note the container runtimes on the host
+  ansible.builtin.set_fact:
+    _reclaim_runtimes: >-
+      {{ (['docker'] if _reclaim_docker.rc == 0 else [])
+         + (['podman'] if _reclaim_podman.rc == 0 else []) }}
+
+- name: Reclaim Canasta images with each runtime
+  ansible.builtin.include_tasks: >-
+    {{ canasta_root }}/roles/compose/tasks/_image_reclaim_runtime.yml
+  loop: "{{ _reclaim_runtimes }}"
+  loop_control:
+    loop_var: _reclaim_cli
+
+- name: Report when the host has nothing to reclaim
+  ansible.builtin.debug:
+    msg: >-
+      No container runtime found on {{ _reclaim_host_name }}; nothing to
+      reclaim.
+  when: _reclaim_runtimes | length == 0

@@ -2,7 +2,7 @@
 
 A wiki's queue can grow for days unnoticed when the job runner falls
 behind or a job type keeps failing. doctor runs `showJobs --group` for
-each wiki in the web container (or pod) and warns, naming the largest
+each wiki in the web container and warns, naming the largest
 job types, when a queue is above CANASTA_DOCTOR_JOB_BACKLOG.
 """
 
@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
-from direct_commands import _helpers, doctor  # noqa: E402
+from direct_commands import _helpers, doctor
 
 OUT = """@@wiki main
 cirrusSearchLinksUpdate: 68453 queued; 0 claimed (0 active, 0 abandoned); 0 delayed

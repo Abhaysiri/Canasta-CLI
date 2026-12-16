@@ -1,4 +1,4 @@
-"""start, stop, restart, scale — lifecycle commands."""
+"""stop — lifecycle command."""
 
 import os
 import sys
@@ -10,27 +10,12 @@ from . import _helpers
 from ._helpers import register
 
 
-@register("start")
-def cmd_start(args):
-    # Ansible starts every instance: K8s needs its chart deployed and
-    # config synced, and every Compose instance's place behind the HAProxy
-    # edge is rendered there.
-    _helpers._resolve_instance(args)
-    return _helpers.FALLBACK
-
-
 @register("stop")
 def cmd_stop(args):
     inst_id, inst = _helpers._resolve_instance(args)
-    if _helpers._is_k8s(inst):
-        # K8s stop suspends Argo CD sync and scales the instance's
-        # workloads to 0 — kubectl must run on the instance's host
-        # (where the cluster kubeconfig lives), not the controller.
-        # Ansible resolves the host and switches the connection.
-        return _helpers.FALLBACK
     if _helpers._instance_has_sidecars(inst):
         return _helpers.FALLBACK  # Ansible includes the sidecar -f layer.
-    if "podman" in _helpers._resolve_inspect_cmd(inst):
+    if _helpers._is_podman(inst):
         return _helpers.FALLBACK  # Ansible disables the instance's boot unit.
     if not _helpers._is_localhost(inst.get("host") or "localhost"):
         return _helpers.FALLBACK  # Ansible checks the edge on the instance's host.
@@ -59,40 +44,3 @@ def cmd_stop(args):
     elif rc == 0:
         print("Instance '%s' stopped." % inst_id)
     return rc
-
-
-_SCALE_SUPPORTED_COMPONENTS = ("web",)
-
-
-@register("scale")
-def cmd_scale(args):
-    inst_id, inst = _helpers._resolve_instance(args)
-    component = (getattr(args, "component", None) or "web").lower()
-    if component not in _SCALE_SUPPORTED_COMPONENTS:
-        print(
-            "Error: only 'web' supports replica scaling. "
-            "Component '%s' is not supported." % component,
-            file=sys.stderr,
-        )
-        return 1
-
-    replicas_raw = getattr(args, "replicas", None)
-    if replicas_raw is None:
-        print("Error: --replicas is required", file=sys.stderr)
-        return 1
-    try:
-        replicas = int(replicas_raw)
-    except (TypeError, ValueError):
-        print(
-            "Error: --replicas must be an integer (got %r)" % replicas_raw,
-            file=sys.stderr,
-        )
-        return 1
-    if replicas < 1:
-        print("Error: --replicas must be ≥ 1", file=sys.stderr)
-        return 1
-
-    # Persisting the count and deploying it run in Ansible, so scale
-    # shares the chart sync, domain derivation and rollout-failure
-    # reporting of every other Helm deploy.
-    return _helpers.FALLBACK

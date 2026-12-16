@@ -11,7 +11,6 @@ import subprocess
 import sys
 
 import yaml
-from _orchestrator import INSTANCE_IS_K8S_VARS
 
 import canasta_edge as mod
 import canasta_edge_render as render
@@ -20,10 +19,10 @@ from mock_ansible import run_module_with_params
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
+import direct_commands
 
 COMPOSE_TEMPLATE = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "files", "compose", "docker-compose.yml")
+    REPO_ROOT, "roles", "compose", "files", "compose", "docker-compose.yml")
 
 PRE_EDGE_COMPOSE = """services:
   caddy:
@@ -124,15 +123,12 @@ def _guard(task, state):
     return (task.get("canasta_edge") or {}).get("state") == state
 
 
-def _compose_only(task):
-    when = task.get("when")
-    whens = when if isinstance(when, list) else [when]
-    return "not (instance_is_k8s | bool)" in whens
+def _unconditional(task):
+    return task.get("when") is None
 
 
 def test_start_refuses_before_it_syncs_the_edge():
-    block = next(t for t in _tasks("roles", "orchestrator", "tasks", "start.yml")
-                 if t.get("name") == "Start (Docker Compose)")["block"]
+    block = _tasks("roles", "compose", "tasks", "start.yml")
     names = _names(block)
     assert _guard(block[0], "check")
     assert names.index("Bring the instance's place behind the edge in line") > 0
@@ -143,14 +139,14 @@ def test_restart_refuses_before_it_stops():
     tasks = _tasks("roles", "instance_lifecycle", "tasks", "restart.yml")
     checks = [i for i, t in enumerate(tasks) if _guard(t, "check")]
     assert checks and checks[0] < _names(tasks).index("Stop containers")
-    assert _compose_only(tasks[checks[0]])
+    assert _unconditional(tasks[checks[0]])
 
 
 def _config_guard(parts, first_change):
     tasks = _tasks(*parts)
     names = _names(tasks)
     guard = names.index("Check whether the instance predates the edge")
-    assert _guard(tasks[guard], "current") and _compose_only(tasks[guard])
+    assert _guard(tasks[guard], "current") and _unconditional(tasks[guard])
     # A pre-edge instance passes only with --no-restart.
     assert tasks[guard]["failed_when"] == [
         "_config_edge_current.predates_edge | default(false)",
@@ -190,7 +186,6 @@ def _config_set(tmp_path, compose, no_restart):
         "vars_files": [os.path.join(REPO_ROOT, "vars", "secret_classification.yml")],
         "vars": {"instance_path": str(inst), "instance_id": "inst",
                  "canasta_root": os.path.abspath(REPO_ROOT),
-                 "instance_orchestrator": "compose", **INSTANCE_IS_K8S_VARS,
                  "settings": ["HTTP_PORT=8080"], "no_restart": no_restart,
                  "ansible_python_interpreter": sys.executable},
         "tasks": [{"ansible.builtin.include_role": {
@@ -202,7 +197,9 @@ def _config_set(tmp_path, compose, no_restart):
                ANSIBLE_CALLBACK_PLUGINS=os.path.join(REPO_ROOT, "callback_plugins"),
                ANSIBLE_ROLES_PATH=os.path.join(REPO_ROOT, "roles"),
                ANSIBLE_FILTER_PLUGINS=os.path.join(REPO_ROOT, "filter_plugins"),
-               ANSIBLE_LIBRARY=os.path.join(common, "library"),
+               ANSIBLE_LIBRARY=os.pathsep.join([
+                   os.path.join(common, "library"),
+                   os.path.join(REPO_ROOT, "roles", "extensions_skins", "library")]),
                ANSIBLE_MODULE_UTILS=os.path.join(common, "module_utils"))
     playbook = os.path.join(os.path.dirname(sys.executable), "ansible-playbook")
     proc = subprocess.run([playbook, "-i", "localhost,", str(play)],
@@ -235,18 +232,19 @@ def test_commands_that_start_the_instance_refuse_right_after_resolving_it():
                   ("playbooks", "remove.yml"),
                   ("roles", "backup", "tasks", "restore.yml"),
                   ("roles", "instance_lifecycle", "tasks", "reconcile.yml"),
-                  ("roles", "extensions_skins", "tasks", "add.yml"),
                   ("roles", "extensions_skins", "tasks", "remove.yml")):
         tasks = _tasks(*parts)
         guard = next(i for i, t in enumerate(tasks) if _guard(t, "current"))
         assert tasks[0]["name"].startswith("Resolve instance"), parts
         assert all(t["name"] == "Validate wiki ID" for t in tasks[1:guard]), parts
-        assert _compose_only(tasks[guard]), parts
+        assert _unconditional(tasks[guard]), parts
 
 
 def test_an_extension_added_without_enabling_does_not_start_and_is_not_refused():
     tasks = _tasks("roles", "extensions_skins", "tasks", "add.yml")
-    assert "not (skip_enable | default(false) | bool)" in tasks[1]["when"]
+    assert tasks[0]["name"].startswith("Resolve instance")
+    assert _guard(tasks[1], "current")
+    assert tasks[1]["when"] == ["not (skip_enable | default(false) | bool)"]
 
 
 def test_the_upgrade_is_not_refused_and_starts_on_the_new_compose_file():
@@ -275,7 +273,7 @@ def test_the_move_behind_the_edge_replaces_the_compose_file_first():
 def test_create_writes_the_compose_file_before_it_starts():
     names = _names(_tasks("roles", "create", "tasks", "main.yml"))
     assert names.index("Write stack files") < \
-        names.index("Start containers (Compose) or sync config + Helm deploy (K8s)")
+        names.index("Start containers")
 
 
 # --- rebuild -------------------------------------------------------------- #
@@ -289,8 +287,8 @@ def _args(**kw):
 
 def _patch_rebuild(monkeypatch, path, calls):
     monkeypatch.setattr(direct_commands._helpers, "_resolve_instance",
-                        lambda args: ("one", {"path": path, "orchestrator": "compose",
-                                              "host": "localhost", "devMode": False}))
+                        lambda args: ("one", {"path": path, "host": "localhost",
+                                              "devMode": False}))
     monkeypatch.setattr(direct_commands.rebuild, "_list_buildable_services",
                         lambda inst, include_sidecars=False: ["web"])
     monkeypatch.setattr(direct_commands._helpers, "_run_compose",
@@ -301,7 +299,7 @@ def _patch_rebuild(monkeypatch, path, calls):
 def test_rebuild_refuses_a_pre_edge_instance_before_building(tmp_path, monkeypatch, capsys):
     calls = []
     _patch_rebuild(monkeypatch, _instance(tmp_path), calls)
-    assert direct_commands.cmd_rebuild(_args()) == 1
+    assert direct_commands.rebuild.cmd_rebuild(_args()) == 1
     assert calls == []
     assert capsys.readouterr().err.strip() == "Error: " + REFUSAL
 
@@ -309,7 +307,7 @@ def test_rebuild_refuses_a_pre_edge_instance_before_building(tmp_path, monkeypat
 def test_rebuild_without_a_restart_still_builds_a_pre_edge_instance(tmp_path, monkeypatch):
     calls = []
     _patch_rebuild(monkeypatch, _instance(tmp_path), calls)
-    assert direct_commands.cmd_rebuild(_args(no_restart=True)) == 0
+    assert direct_commands.rebuild.cmd_rebuild(_args(no_restart=True)) == 0
     assert calls == [["build", "web"]]
 
 

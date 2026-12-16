@@ -26,9 +26,9 @@ import yaml
 from jinja2 import Environment, FileSystemLoader
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-TEMPLATES = os.path.join(REPO_ROOT, "roles", "orchestrator", "templates")
+TEMPLATES = os.path.join(REPO_ROOT, "roles", "compose", "templates")
 REWRITE_CADDY = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "rewrite_caddy.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "rewrite_caddy.yml")
 
 BASE = dict(
     _site_address="www.example.com", _backend="varnish:80",
@@ -152,7 +152,7 @@ class TestShippedScaffold:
     SCAFFOLD = os.path.join(
         REPO_ROOT, "instance_template", "config", "media-hosts.yaml")
     INIT_CONFIG = os.path.join(
-        REPO_ROOT, "roles", "orchestrator", "tasks", "init_config.yml")
+        REPO_ROOT, "roles", "compose", "tasks", "init_config.yml")
 
     def test_scaffold_exists_and_renders_nothing(self):
         with open(self.SCAFFOLD) as f:
@@ -190,9 +190,9 @@ class TestGitopsTemplating:
     RENDER = os.path.join(
         REPO_ROOT, "roles", "gitops", "tasks", "_render_media_hosts.yml")
     RENDER_COMPOSE = os.path.join(
-        REPO_ROOT, "roles", "gitops", "tasks", "render_compose.yml")
+        REPO_ROOT, "roles", "gitops", "tasks", "render.yml")
     PULL_COMPOSE = os.path.join(
-        REPO_ROOT, "roles", "gitops", "tasks", "pull_compose.yml")
+        REPO_ROOT, "roles", "gitops", "tasks", "_pull.yml")
     GITIGNORE = os.path.join(
         REPO_ROOT, "roles", "gitops", "files", "gitignore.default")
 
@@ -214,12 +214,12 @@ class TestGitopsTemplating:
         assert self._include(self.RENDER_COMPOSE) is not None
 
     def test_rendered_by_pull_compose(self):
-        """pull_compose does not delegate to render_compose — each renders
+        """_pull.yml does not delegate to render.yml — each renders
         independently, so a change to one silently misses the other."""
         assert self._include(self.PULL_COMPOSE) is not None
 
     def test_each_path_passes_its_own_vars(self):
-        """render_compose builds _render_vars, pull_compose builds _pull_vars.
+        """render.yml builds _render_vars, _pull.yml builds _pull_vars.
         Passing the wrong one renders every placeholder empty."""
         assert "_render_vars" in str(self._include(self.RENDER_COMPOSE)["vars"])
         assert "_pull_vars" in str(self._include(self.PULL_COMPOSE)["vars"])

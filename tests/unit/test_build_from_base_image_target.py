@@ -15,7 +15,7 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
 
-from canasta_images import (  # noqa: E402
+from canasta_images import (
     FilterModule,
     canasta_release_version,
     canasta_retarget_base_image,
@@ -39,14 +39,17 @@ def _task(tasks, name):
 
 class TestCanastaReleaseVersion:
     def test_parses_release(self):
-        assert canasta_release_version(TARGET) == (3, 5, 29)
+        assert canasta_release_version(TARGET) == (3, 5, 29, (1,))
+
+    def test_parses_pre_release(self):
+        assert canasta_release_version(
+            "ghcr.io/canastawiki/canasta:3.5.29-rc1") < canasta_release_version(TARGET)
 
     def test_rejects_non_releases(self):
         for ref in (
             "ghcr.io/canastawiki/canasta:latest",
             "ghcr.io/canastawiki/canasta-base:1.3.24",
             "ghcr.io/canastawiki/canasta@sha256:abcd",
-            "ghcr.io/canastawiki/canasta:3.5.29-rc1",
             "example.com/canasta:3.5.28",
             "canasta:local",
             "",
@@ -145,21 +148,13 @@ class TestUpgradeWiring:
 
 class TestOverlayDefaultBase:
     def test_overlay_defaults_to_target_canasta_image(self):
-        tasks = _tasks(BUILD_FROM)
-        names = [t.get("name", "") for t in tasks]
-        probe = _task(
-            tasks, "Check whether the Canasta source is the Canasta repository")
-        assert probe["ansible.builtin.stat"]["path"] == (
-            "{{ build_from }}/Canasta/contents.yaml")
-        resolve = _task(tasks, "Resolve effective BASE_IMAGE")
-        assert names.index(probe["name"]) < names.index(resolve["name"])
+        resolve = _task(_tasks(BUILD_FROM), "Resolve effective BASE_IMAGE")
         expr = resolve["vars"]["_builtin_base"]
         assert "_local_base_image if _base_source_dir != ''" in expr
-        assert "'ghcr.io/canastawiki/canasta-base:latest'" in expr
-        assert "if _canasta_contents.stat.exists" in expr
         assert "else canasta_default_image" in expr
+        assert "canasta-base:latest" not in expr
 
-    def test_local_canastabase_build_is_per_instance(self):
+    def test_local_canasta_base_build_is_per_instance(self):
         tasks = _tasks(BUILD_FROM)
         name = _task(tasks, "Name the local canasta-base build")
         assert name["ansible.builtin.set_fact"]["_local_base_image"] == (

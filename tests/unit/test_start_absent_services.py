@@ -17,7 +17,7 @@ import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 START = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "start.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "start.yml")
 
 PRESENT = "List the services that have a container"
 DETERMINE = "Determine which expected services never started"
@@ -27,10 +27,7 @@ FAIL = "Fail when an expected service never started"
 def _compose_block():
     with open(START) as f:
         tasks = yaml.safe_load(f)
-    for t in tasks:
-        if isinstance(t, dict) and t.get("name") == "Start (Docker Compose)":
-            return t["block"]
-    raise AssertionError("the Compose start block is gone or renamed")
+    return tasks
 
 
 def _names():

@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..",
                                 "scripts"))
-import wiki_publish as wp  # noqa: E402
+import wiki_publish as wp
 
 
 def _generate(monkeypatch, tmp_path, *extra):

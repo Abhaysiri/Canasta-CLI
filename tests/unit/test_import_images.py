@@ -2,9 +2,9 @@
 
 `--images` extracts a wiki's hashed-directory image tree into its per-wiki
 uploads dir (images/<wiki-id>/) as www-data. The File: page rows come from
-`--database`; this only places the files (not importImages). One code path
-serves both orchestrators via the web service (bind mount on Compose, PVC on
-k8s). These tests lock the wiring; runtime behavior is covered by the e2e.
+`--database`; this only places the files (not importImages), through the web
+service's images bind mount. These tests lock the wiring; runtime behavior is
+covered by the e2e.
 """
 
 import os
@@ -139,7 +139,7 @@ def test_host_and_container_copies_are_removed_in_always():
         "ignore_errors"] is True
 
 
-# Behavior: run the task file against stub orchestrator tasks that record
+# Behavior: run the task file against stub compose tasks that record
 # what was copied into and executed in the "container".
 
 ANSIBLE_PLAYBOOK = os.path.join(os.path.dirname(sys.executable),
@@ -170,7 +170,7 @@ _EXEC_STUB = """
 
 def _run_import(tmp_path, fail_extract, local):
     root = tmp_path / "root"
-    orch = root / "roles" / "orchestrator" / "tasks"
+    orch = root / "roles" / "compose" / "tasks"
     orch.mkdir(parents=True)
     (orch / "copy_into_container.yml").write_text(_COPY_STUB)
     (orch / "exec.yml").write_text(_EXEC_STUB)

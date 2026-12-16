@@ -1,0 +1,251 @@
+---
+# Generate the main Caddyfile from wikis.yaml and .env settings.
+# Input: instance_path
+
+- name: Read wikis.yaml for Caddyfile generation
+  canasta_wikis_yaml:
+    instance_path: "{{ instance_path }}"
+    state: read
+  register: _wikis_caddy
+
+- name: Read .env for Caddyfile settings
+  canasta_env:
+    path: "{{ instance_path }}/.env"
+    state: read_all
+  register: _env_caddy
+  no_log: true  # registers the whole .env, including passwords
+
+- name: Determine Caddyfile parameters
+  ansible.builtin.set_fact:
+    _observable: "{{ _env_caddy.variables.CANASTA_ENABLE_OBSERVABILITY | default('false', true) | lower == 'true' }}"
+    _varnish_enabled: "{{ _env_caddy.variables.CANASTA_ENABLE_VARNISH | default('true', true) | lower == 'true' }}"
+    _os_user: "{{ _env_caddy.variables.OS_USER | default('admin') }}"
+    # .env stores the hash Compose-escaped ($$); Caddy needs the bcrypt text.
+    _os_password_hash: "{{ _env_caddy.variables.OS_PASSWORD_HASH | default('') | replace('$$', '$') }}"
+    # CrowdSec is only "active" (directive rendered) when the feature is
+    # enabled AND a bouncer API key is present. Enabling the flag without
+    # a key leaves Caddy in a clean degraded state — the bouncer image
+    # runs but no crowdsec directive is emitted, so Caddy starts normally
+    # and blocks nothing until the operator enrolls a bouncer. This is
+    # the guard that prevents the unconditional-key startup failure that
+    # got the original implementation reverted.
+    _crowdsec_active: >-
+      {{ (_env_caddy.variables.CANASTA_ENABLE_CROWDSEC | default('false', true) | lower == 'true')
+         and (_env_caddy.variables.CROWDSEC_BOUNCER_API_KEY | default('') | length > 0) }}
+
+- name: Refuse to render Caddyfile with empty observability credentials
+  ansible.builtin.fail:
+    msg: >-
+      CANASTA_ENABLE_OBSERVABILITY is true but OS_PASSWORD_HASH is empty
+      in .env. Rendering the Caddyfile now would produce a basicauth
+      block with no password and crash the caddy container on next
+      start. Run 'canasta config set CANASTA_ENABLE_OBSERVABILITY=true'
+      to regenerate the credentials.
+  when:
+    - _observable | bool
+    - _os_password_hash | length == 0
+
+- name: Determine reverse proxy backend
+  ansible.builtin.set_fact:
+    _backend: "{{ (_varnish_enabled | bool) | ternary('varnish:80', 'web:80') }}"
+
+- name: Read the sitemap URL path
+  ansible.builtin.set_fact:
+    _sitemap_url_path: "{{ _env_caddy.variables.MW_SITEMAP_URL_PATH | default('', true) }}"
+
+- name: Refuse an unusable sitemap URL path
+  ansible.builtin.fail:
+    msg: "{{ _sitemap_url_path | sitemap_url_path_error }}"
+  when: (_sitemap_url_path | sitemap_url_path_error) | length > 0
+
+# The image serves each wiki's sitemap files at
+# <wiki path>/public_assets/sitemap; another URL path is rewritten onto it.
+- name: Determine the sitemap rewrites
+  ansible.builtin.set_fact:
+    _sitemap_rewrites: "{{ _wikis_caddy.wikis | sitemap_rewrites(_sitemap_url_path) }}"
+
+# Caddy's peer is always the HAProxy edge. The edge has already recovered
+# the client address (from a CDN's header or a trusted proxy's
+# X-Forwarded-For, per TRUSTED_PROXIES) and appended it to
+# X-Forwarded-For, so Caddy trusts only the edge's addresses and reads that
+# header right to left, and a client-supplied CDN header is never believed.
+# The standard private ranges are a safe default because Caddy is reachable
+# only on the edge network and a loopback port; CADDY_TRUSTED_PROXY_CIDRS
+# overrides them.
+- name: Determine the trusted proxies
+  ansible.builtin.set_fact:
+    _trusted_proxies_cidrs: >-
+      {{ (_env_caddy.variables.CADDY_TRUSTED_PROXY_CIDRS
+          | default('10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7'))
+         | split(',') | map('trim') | reject('equalto', '') | list }}
+
+- name: Extract unique server names from wiki URLs
+  ansible.builtin.set_fact:
+    _server_names: >-
+      {{ _wikis_caddy.wikis | map(attribute='url') |
+         map('regex_replace', '/.*$', '') |
+         map('regex_replace', ':[0-9]+$', '') |
+         unique | list }}
+
+- name: Build site address
+  ansible.builtin.set_fact:
+    _site_address: >-
+      {{ _server_names | map('regex_replace', '^', 'http://') | join(', ') }}
+
+# Caddyfile.global is inlined so its global options block (if any) can be melded
+# with the CLI-managed one — Caddy permits exactly one. Caddyfile.site is
+# imported live inside the site block.
+- name: Stat user Caddyfile.global
+  ansible.builtin.stat:
+    path: "{{ instance_path }}/config/Caddyfile.global"
+  register: _caddy_global_stat
+
+- name: Read user Caddyfile.global
+  ansible.builtin.slurp:
+    src: "{{ instance_path }}/config/Caddyfile.global"
+  register: _caddy_global_raw
+  when: _caddy_global_stat.stat.exists | default(false)
+
+- name: Resolve inlined user global content
+  ansible.builtin.set_fact:
+    # caddy_unsafe: the content is inlined into the template via
+    # lookup('template'), so a literal {{ … }} in the user's file must not be
+    # re-evaluated.
+    _caddyfile_global_content: "{{ _caddy_global_raw.content | default('') | b64decode | caddy_unsafe }}"
+
+# Behind the HAProxy edge, which routes these names and holds their
+# certificates, the user's site blocks are served over plain HTTP too.
+- name: Serve the user's sites over HTTP behind the edge
+  ansible.builtin.set_fact:
+    _caddyfile_global_content: >-
+      {{ _caddyfile_global_content
+         | caddy_http_site_addresses(_caddyfile_global_content | caddy_site_hostnames)
+         | caddy_unsafe }}
+
+# Object-storage-backed media hostnames. Absent file = none declared.
+- name: Stat media-hosts.yaml
+  ansible.builtin.stat:
+    path: "{{ instance_path }}/config/media-hosts.yaml"
+  register: _media_hosts_stat
+
+- name: Read media-hosts.yaml
+  ansible.builtin.slurp:
+    src: "{{ instance_path }}/config/media-hosts.yaml"
+  register: _media_hosts_raw
+  when: _media_hosts_stat.stat.exists | default(false)
+
+- name: Parse media hosts
+  ansible.builtin.set_fact:
+    _media_hosts: >-
+      {{ ((_media_hosts_raw.content | default('') | b64decode | from_yaml)
+          | default({}, true)).media_hosts | default([], true) }}
+
+# Empty value, not merely a missing key: a rendered file leaves the key
+# present but null.
+- name: Reject media hosts missing a required field
+  ansible.builtin.fail:
+    msg: >-
+      config/media-hosts.yaml entry {{ item | to_json }} has no
+      {{ ['hostname', 'bucket', 'endpoint']
+      | reject('in', item | dict2items | rejectattr('value', 'none')
+      | rejectattr('value', 'equalto', '')
+      | map(attribute='key') | list)
+      | join(', ') }}.
+      Each entry needs hostname, bucket and endpoint — without the bucket and
+      endpoint the upstream cannot be addressed, and object storage selects the
+      bucket from the Host header rather than the path.
+  loop: "{{ _media_hosts }}"
+  loop_control:
+    label: "{{ item.hostname | default('', true) | default('(no hostname)', true) }}"
+  when: >-
+    ['hostname', 'bucket', 'endpoint']
+    | reject('in', item | dict2items | rejectattr('value', 'none')
+                   | rejectattr('value', 'equalto', '')
+                   | map(attribute='key') | list)
+    | list | length > 0
+
+# Caddy refuses a config that claims one hostname twice.
+- name: Refuse to claim a hostname Caddyfile.global already serves
+  ansible.builtin.fail:
+    msg: >-
+      {{ item.hostname }} is declared in config/media-hosts.yaml and also
+      appears as a site block in config/Caddyfile.global. Caddy refuses to load
+      a configuration that claims a hostname twice. Remove the hand-written
+      block from Caddyfile.global — that is what this declaration replaces.
+  loop: "{{ _media_hosts }}"
+  loop_control:
+    label: "{{ item.hostname | default('') }}"
+  when:
+    - item.hostname | default('', true) | length > 0
+    - _caddyfile_global_content is search('(?m)^\s*' ~ (item.hostname | default('x') | regex_escape) ~ '\s*\{')
+
+# Render the template (CLI global block + inlined Caddyfile.global, which may
+# leave two global blocks) and meld them into one on the way out.
+#
+# The Caddyfile is written through a staging file and installed with cp,
+# which truncates the destination and keeps its inode. Two reasons:
+#
+#   1. The compose stack bind-mounts the file itself
+#      (./config/Caddyfile:/etc/caddy/Caddyfile). A file mount resolves
+#      to an inode when the container starts, so replacing the file
+#      leaves the container reading the old one for its whole lifetime —
+#      and `caddy reload` then re-reads the stale inode and applies
+#      nothing, silently. `caddy validate` inside the container agrees
+#      with it, because it reads the same stale inode.
+#   2. run-all.sh rsyncs origin files over the bind-mounted instance_path
+#      with --chown=www-data, leaving config/ not writable by the runner
+#      (only the existing Caddyfile is), so a write that needs to create
+#      a temp file in config/ fails there.
+#
+# copy's unsafe_writes only covers the second reason: it is a fallback
+# for when the atomic rename fails, so wherever the rename can succeed
+# the mount is still stranded. That is the ordinary case — a runner that
+# owns config/Caddyfile inside a group-writable config/ renames freely.
+- name: Render the Caddyfile to a staging file
+  ansible.builtin.tempfile:
+    state: file
+    suffix: .Caddyfile
+  register: _caddy_staging
+  changed_when: false
+
+- name: Write the rendered Caddyfile (rendered + global blocks melded)
+  ansible.builtin.copy:
+    content: >-
+      {{ lookup('template',
+                canasta_root + '/roles/compose/templates/Caddyfile.j2')
+         | meld_caddy_global_blocks }}
+    dest: "{{ _caddy_staging.path }}"
+    mode: "0644"
+  register: _caddy_render
+  changed_when: false
+
+- name: Read the Caddyfile currently in place
+  ansible.builtin.stat:
+    path: "{{ instance_path }}/config/Caddyfile"
+    checksum_algorithm: sha1
+  register: _caddy_current
+
+# cp opens the destination and truncates it; it does not unlink and
+# recreate, so the inode the container mounted survives. Guarded by the
+# checksum so an unchanged render reports ok rather than changed.
+- name: Install the Caddyfile in place
+  ansible.builtin.command:
+    cmd: >-
+      cp {{ _caddy_staging.path | quote }}
+      {{ (instance_path ~ '/config/Caddyfile') | quote }}
+  when: >-
+    not _caddy_current.stat.exists
+    or _caddy_current.stat.checksum != _caddy_render.checksum
+  changed_when: true
+
+# cp creates a missing destination with the operator's umask.
+- name: Set the Caddyfile's mode
+  ansible.builtin.file:
+    path: "{{ instance_path }}/config/Caddyfile"
+    mode: "0644"
+
+- name: Remove the Caddyfile staging file
+  ansible.builtin.file:
+    path: "{{ _caddy_staging.path }}"
+    state: absent
+  changed_when: false

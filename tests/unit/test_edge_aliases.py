@@ -14,7 +14,7 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-from direct_commands import doctor  # noqa: E402
+from direct_commands import doctor
 
 
 def _instance(tmp_path, wikis, global_=""):
@@ -55,13 +55,13 @@ def test_doctor_is_quiet_without_overlap(tmp_path):
 
 # --- gitops ------------------------------------------------------------- #
 
-import base64  # noqa: E402
-import json  # noqa: E402
+import base64
+import json
 
-import jinja2  # noqa: E402
+import jinja2
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "filter_plugins"))
-import canasta_gitops as g  # noqa: E402
+import canasta_gitops as g
 
 TASKS = os.path.join(REPO_ROOT, "roles")
 
@@ -97,7 +97,7 @@ def _task(path, name):
 
 
 def test_placeholders_render_as_the_gitops_render_writes_them():
-    content = _task("gitops/tasks/render_compose.yml",
+    content = _task("gitops/tasks/render.yml",
                     "Render wikis.yaml content from template")
     body = content["ansible.builtin.set_fact"]["_render_wikis_content"]
     body = body.replace("_render_wikis_template_raw.content | b64decode", "src")
@@ -169,7 +169,7 @@ def test_an_unreadable_record_falls_back_to_the_staged_sources():
 
 
 def test_the_record_is_written_wherever_config_wikis_yaml_is_rendered():
-    for path, before in (("gitops/tasks/render_compose.yml", "Render wikis.yaml from template"),
+    for path, before in (("gitops/tasks/render.yml", "Render wikis.yaml from template"),
                          ("gitops/tasks/sync_wikis_yaml.yml",
                           "Stage the template once it agrees with config/wikis.yaml")):
         with open(os.path.join(TASKS, *path.split("/"))) as f:
@@ -231,7 +231,7 @@ def test_the_syncs_template_render_fills_in_aliases_from_the_host_vars():
 
 # --- the wikis.yaml sync, run through Ansible ----------------------------- #
 
-import subprocess  # noqa: E402
+import subprocess
 
 
 def _git(inst, *args):

@@ -20,10 +20,10 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, REPO_ROOT)
 
-import direct_commands  # noqa: E402
-from direct_commands import backup as backup_cmd  # noqa: E402
+import direct_commands
+from direct_commands import backup as backup_cmd
 
-TASKS = os.path.join(REPO_ROOT, "roles", "orchestrator", "tasks")
+TASKS = os.path.join(REPO_ROOT, "roles", "compose", "tasks")
 BACKUP_TASKS = os.path.join(REPO_ROOT, "roles", "backup", "tasks")
 STAGE = os.path.join(TASKS, "backup_stage_db_dumps.yml")
 DUMP_GROUP = os.path.join(TASKS, "backup_dump_db_group.yml")
@@ -104,7 +104,7 @@ GROUPS = [
 
 class TestComposeDump:
     def _command(self):
-        task = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        task = _by_name(STAGE, "Dump each wiki's database group")
         return task["vars"]["dump_command"]
 
     def _run(self, tmp_path, env, group):
@@ -123,7 +123,7 @@ class TestComposeDump:
             "create.yml reads _backup_dump_failures on both orchestrators")
 
     def test_each_group_records_its_failure(self):
-        task = _by_name(STAGE, "Dump each wiki's database group (Compose)")
+        task = _by_name(STAGE, "Dump each wiki's database group")
         assert task["ansible.builtin.include_tasks"] == \
             "backup_dump_db_group.yml"
         record = _by_name(DUMP_GROUP, "Record the group's dump failure")
@@ -276,7 +276,7 @@ class TestListFastPath:
                                   "stderr": ""})()
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        rc = direct_commands.cmd_backup_list(
+        rc = direct_commands.backup.cmd_backup_list(
             type("Args", (), {"id": "test"})())
         return rc, calls
 

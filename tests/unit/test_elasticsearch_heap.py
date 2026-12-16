@@ -1,12 +1,10 @@
-"""CANASTA_ELASTICSEARCH_HEAP sets the Elasticsearch heap on both orchestrators.
-
-Compose reads it from .env in ES_JAVA_OPTS. On Kubernetes a deploy-time
-reconcile copies it into values.yaml as elasticsearch.heap, and the chart
-derives ES_JAVA_OPTS and the container's memory request and limit from it.
+"""CANASTA_OPENSEARCH_HEAP sizes OpenSearch. CANASTA_ELASTICSEARCH_HEAP stays a
+known, host-specific key because an upgrade carries its value over to
+CANASTA_OPENSEARCH_HEAP; setting it is refused as unsupported, whatever its
+format.
 """
 
 import os
-import shutil
 import subprocess
 import sys
 
@@ -14,15 +12,14 @@ import pytest
 import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-CHART = os.path.join(REPO_ROOT, "roles", "orchestrator", "files", "helm", "canasta")
-COMPOSE = os.path.join(REPO_ROOT, "roles", "orchestrator", "files", "compose",
-                       "docker-compose.yml")
 DEFAULTS = os.path.join(REPO_ROOT, "roles", "config", "defaults", "main.yml")
 CLASSIFIER = os.path.join(REPO_ROOT, "vars", "secret_classification.yml")
 VALIDATE_VALUE = os.path.join(REPO_ROOT, "roles", "config", "tasks", "_validate_value.yml")
 COMMON = os.path.join(REPO_ROOT, "roles", "common")
 
 KEY = "CANASTA_ELASTICSEARCH_HEAP"
+OPENSEARCH_KEY = "CANASTA_OPENSEARCH_HEAP"
+ES_KEYS = [KEY, "CANASTA_ENABLE_ELASTICSEARCH", "CANASTA_ELASTICSEARCH_IMAGE"]
 
 
 def _read(*parts):
@@ -65,44 +62,45 @@ class TestKey:
         assert KEY in _load(CLASSIFIER)["canasta_host_specific_nonsecret"]
 
 
-class TestCompose:
-    def test_heap_comes_from_env_with_512m_default(self):
-        compose = yaml.safe_load(_read(COMPOSE))
-        env = compose["services"]["elasticsearch"]["environment"]
-        assert ("ES_JAVA_OPTS=-Xms${CANASTA_ELASTICSEARCH_HEAP:-512m} "
-                "-Xmx${CANASTA_ELASTICSEARCH_HEAP:-512m}") in env
-
-
 def _validate_task():
     return next(t for t in _load(VALIDATE_VALUE)
-                if t.get("name") == "Validate CANASTA_ELASTICSEARCH_HEAP")
+                if t.get("name") == "Validate the OpenSearch heap size")
 
 
+def _validate_tasks():
+    return [t for t in _load(VALIDATE_VALUE) if not t.get("ansible.builtin.include_tasks")]
+
+
+@pytest.mark.parametrize("key", ES_KEYS)
+@pytest.mark.parametrize("value", ["4g", "4gb", "true", ""])
+def test_an_elasticsearch_key_is_refused_as_unsupported(tmp_path, key, value):
+    code, out = _run_play(tmp_path, _validate_tasks(),
+                          {"_config_key": key, "_config_value": value})
+    assert code != 0, out
+    assert key + " is not supported. Canasta searches with OpenSearch" in out, out
+    assert "must be a whole number" not in out, out
+
+
+@pytest.mark.parametrize("key", ES_KEYS)
+def test_an_elasticsearch_key_can_be_unset(tmp_path, key):
+    code, out = _run_play(tmp_path, _validate_tasks(), {"_config_key": key})
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("key", [OPENSEARCH_KEY])
 class TestValidation:
     @pytest.mark.parametrize("value", ["512m", "768M", "4g", "16G"])
-    def test_accepted(self, tmp_path, value):
+    def test_accepted(self, tmp_path, key, value):
         code, out = _run_play(tmp_path, [_validate_task()],
-                              {"_config_key": KEY, "_config_value": value})
+                              {"_config_key": key, "_config_value": value})
         assert code == 0, out
 
     @pytest.mark.parametrize("value", ["", "4", "4gb", "0m", "1.5g", "-1g", "4 g", "4k"])
-    def test_refused(self, tmp_path, value):
+    def test_refused(self, tmp_path, key, value):
         code, out = _run_play(tmp_path, [_validate_task()],
-                              {"_config_key": KEY, "_config_value": value})
-        assert code != 0 and "must be a whole number" in out, out
+                              {"_config_key": key, "_config_value": value})
+        assert code != 0 and key + " must be a whole number" in out, out
 
-    def test_unset_is_not_validated(self, tmp_path):
-        code, out = _run_play(tmp_path, [_validate_task()], {"_config_key": KEY})
+    def test_unset_is_not_validated(self, tmp_path, key):
+        code, out = _run_play(tmp_path, [_validate_task()], {"_config_key": key})
         assert code == 0, out
-
-
-def _render(tmp_path, es):
-    if not shutil.which("helm"):
-        pytest.skip("helm is not installed")
-    vf = tmp_path / "values.yaml"
-    vf.write_text(yaml.safe_dump({"instance": {"id": "t1"},
-                                  "elasticsearch": dict(es, enabled=True)}))
-    return subprocess.run(
-        ["helm", "template", "canasta", CHART, "-f", str(vf),
-         "--show-only", "templates/statefulset-elasticsearch.yaml"],
-        capture_output=True, text=True)

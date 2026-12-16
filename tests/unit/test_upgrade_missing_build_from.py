@@ -17,7 +17,7 @@ import yaml
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 UPGRADE_MAIN = os.path.join(REPO_ROOT, "roles", "upgrade", "tasks", "main.yml")
 UPGRADE_TAG = os.path.join(
-    REPO_ROOT, "roles", "orchestrator", "tasks", "upgrade_image_tag.yml")
+    REPO_ROOT, "roles", "compose", "tasks", "upgrade_image_tag.yml")
 BUILD_FROM = os.path.join(
     REPO_ROOT, "roles", "imagebuild", "tasks", "build_from_source.yml")
 
@@ -25,7 +25,7 @@ STAT = "Check that the recorded build-from source still exists"
 DECIDE = "Decide whether the image can be rebuilt from source"
 WARN = "Warn that the recorded build-from source is gone"
 REBUILD = "Rebuild image from source"
-PUBLISH = "Publish rebuilt image for the orchestrator"
+PUBLISH = "Compare the rebuilt image with the running one"
 
 
 def _tasks(path):
@@ -99,7 +99,7 @@ def test_a_skipped_rebuild_does_not_repoint_the_instance_at_a_stock_image():
     # image for a stock ghcr tag the instance was never built on.
     with open(UPGRADE_TAG) as f:
         txt = f.read()
-    assert txt.count("buildFrom | default('') == ''") == 2
+    assert txt.count("buildFrom | default('') == ''") == 1
 
 
 def test_create_still_fails_hard_on_a_missing_source():
