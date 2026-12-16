@@ -234,6 +234,14 @@ class TestEndToEnd:
         assert "canasta restart --host node1" in finding.example
         assert "Help:X" in str(finding)
 
+    def test_a_4x_only_page_is_not_checked(self):
+        text = "{{4.x only}}\n" + block("canasta restart --host node1")
+        assert v.validate_page("Help:X", text, TABLE, DEFINITIONS) == []
+
+    def test_a_4x_only_section_leaves_the_page_checked(self):
+        text = "{{4.x only|section=1}}\n" + block("canasta restart --host node1")
+        assert len(v.validate_page("Help:X", text, TABLE, DEFINITIONS)) == 1
+
 
 class TestAgainstRealDefinitions:
     """The stub table above could drift from the real schema; these run

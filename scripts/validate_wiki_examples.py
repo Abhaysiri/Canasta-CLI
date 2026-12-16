@@ -56,6 +56,11 @@ DEFINITIONS_PATH = os.path.join(
     "meta", "command_definitions.yml",
 )
 
+# A page bannered {{4.x only}} documents the 4.x line (Kubernetes and its
+# journeys), whose commands this CLI does not have. {{4.x only|section=1}}
+# marks a section of a shared page, which is still checked.
+FOUR_X_ONLY_PAGE = re.compile(r"\{\{\s*4\.x only\s*\}\}")
+
 SHELL_BLOCK = re.compile(
     r"<syntaxhighlight\b[^>]*\blang=\"(?:bash|sh|shell|console)\"[^>]*>"
     r"(.*?)</syntaxhighlight>",
@@ -166,6 +171,8 @@ def validate_example(tokens, table, definitions):
 
 
 def validate_page(page, wikitext, table, definitions):
+    if FOUR_X_ONLY_PAGE.search(wikitext):
+        return []
     findings = []
     for line_no, line in iter_shell_lines(wikitext):
         tokens = tokenize(line)
