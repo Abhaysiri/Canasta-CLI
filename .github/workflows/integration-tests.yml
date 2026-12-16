@@ -88,7 +88,7 @@ jobs:
             "config-side-effects")
               tests="config-side-effects upgrade-rebuilds-buildable reconcile" ;;
             "sidecar-lifecycle")
-              tests="sidecar-lifecycle config-set-gitops-port canasta-base devmode" ;;
+              tests="sidecar-lifecycle config-set-gitops-port canasta-base" ;;
             "upgrade-backfills-mycnf-template")
               tests="upgrade-backfills-mycnf-template import sidecar-migrate" ;;
             "extension-lifecycle")
@@ -96,7 +96,7 @@ jobs:
             "backup")
               tests="backup gitops-fix-submodules config-set-gitops" ;;
             "backup-advanced")
-              tests="backup-advanced gitops-pull-diff upgrade-backfill-hosts-yaml" ;;
+              tests="backup-advanced gitops-pull-diff upgrade-backfill-hosts-yaml devmode" ;;
             "multi-instance")
               tests="multi-instance gitops-pull-reapplies maintenance" ;;
             "add-extra-database")
