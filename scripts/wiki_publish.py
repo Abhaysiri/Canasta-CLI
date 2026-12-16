@@ -48,6 +48,9 @@ DEFAULT_PAGE_PREFIX = "CLI:"
 # the current line's top-level pages.
 PAGE_PREFIX = DEFAULT_PAGE_PREFIX
 MENU_PAGE = "MediaWiki:Menu-cli-reference"
+# Other release lines' references, published under their own prefix
+# (--prefix CLI:4.x/), listed at the end of the top-level menu.
+OTHER_REFERENCES = [("CLI:4.x/canasta", "4.x command reference")]
 EDIT_DELAY = 2  # seconds between edits
 
 # The API caps content fetches per request; 20 keeps every batch a single
@@ -788,6 +791,8 @@ def generate_all_pages(data):
                                 "***** %s | canasta %s %s %s"
                                 % (leaf_link, name, sub, leaf)
                             )
+    for link, label in OTHER_REFERENCES:
+        menu_lines.append("** %s | %s" % (link, label))
     pages.append((MENU_PAGE, "\n".join(menu_lines)))
 
     return pages

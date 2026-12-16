@@ -39,6 +39,12 @@ class TestPrefixedPages:
         assert "MediaWiki_Menu-cli-reference.wiki" in pages
         assert "CLI_canasta create.wiki" in pages
 
+    def test_menu_ends_with_the_4x_reference(self, monkeypatch, tmp_path):
+        pages = _generate(monkeypatch, tmp_path)
+        menu = pages["MediaWiki_Menu-cli-reference.wiki"]
+        assert menu.splitlines()[-1] == (
+            "** CLI:4.x/canasta | 4.x command reference")
+
 
 class TestBanner:
     def test_every_page_starts_with_the_banner(self, monkeypatch, tmp_path):
