@@ -196,6 +196,71 @@ class TestReadiness:
         assert result["maintenance"] is False
 
 
+FARM_WITH_A_FAILURE = [
+    (2, "Check for the need to run maintenance scripts"),
+    (3, "Wiki farm detected, running maintenance for all wikis..."),
+    (4, "Running maintenance/update.php for wiki: main"),
+    (5, "Run maintenance script: maintenance/update.php --quick --wiki=main"),
+    (6, "Error 1091: Can't DROP INDEX"),
+    (7, "An error occurred when the maintenance script "
+        "maintenance/update.php --quick --wiki=main was running"),
+    (8, "An error occurred when auto-update script was running for wiki: main"),
+    (9, "Running maintenance/update.php for wiki: docs"),
+    (10, "Run maintenance script: maintenance/update.php --quick --wiki=docs"),
+    (11, "Done in 0.5 s."),
+    (12, "Auto-update completed with errors"),
+]
+
+
+class TestUpdateFailures:
+    def test_a_clean_start_reports_no_failure(self, tmp_path):
+        result = poll(Runtime(log(*BOOT)), tmp_path / "s", T0 + 10)
+        assert result["update_failed"] is False
+        assert result["update_failed_wikis"] == []
+
+    def test_one_wikis_failure_does_not_end_the_section(self, tmp_path):
+        runtime = Runtime(log(*FARM_WITH_A_FAILURE[:7]))
+        result = poll(runtime, tmp_path / "s", T0 + 9)
+        assert result["maintenance"] is True
+        assert result["update_failed_wikis"] == ["main"]
+        runtime.logs = log(*FARM_WITH_A_FAILURE)
+        result = poll(runtime, tmp_path / "s", T0 + 13)
+        assert result["output"].splitlines()[-3:] == [
+            "Run maintenance script: maintenance/update.php --quick --wiki=docs",
+            "Done in 0.5 s.",
+            "Auto-update completed with errors",
+        ]
+        assert result["maintenance"] is False
+        assert result["update_failed"] is True
+        assert result["update_failed_wikis"] == ["main"]
+
+    def test_the_failure_survives_the_ready_poll(self, tmp_path):
+        runtime = Runtime(log(*FARM_WITH_A_FAILURE[:7]))
+        poll(runtime, tmp_path / "s", T0 + 9)
+        runtime.logs = log(*FARM_WITH_A_FAILURE)
+        runtime.health = "healthy"
+        result = poll(runtime, tmp_path / "s", T0 + 13)
+        assert result["ready"] is True
+        assert result["update_failed_wikis"] == ["main"]
+
+    def test_a_single_wikis_failure_ends_the_section(self, tmp_path):
+        lines = [BOOT[1],
+                 (3, "Run maintenance script: maintenance/update.php --quick"),
+                 (4, "An error occurred when auto-update script was running")]
+        result = poll(Runtime(log(*lines)), tmp_path / "s", T0 + 10)
+        assert result["maintenance"] is False
+        assert result["update_failed"] is True
+        assert result["update_failed_wikis"] == []
+
+    def test_a_state_file_without_the_failure_keys_still_loads(self, tmp_path):
+        path = tmp_path / "s"
+        state = boot.new_state("abc123", T0, T0)
+        del state["update_failed"], state["update_failed_wikis"]
+        path.write_text(json.dumps(state))
+        result = poll(Runtime(log(*BOOT)), path, T0 + 10)
+        assert result["update_failed"] is False
+
+
 class TestXtrace:
     def test_trace_lines_are_dropped_and_do_not_end_the_section(self, tmp_path):
         traced = [BOOT[1], BOOT[4],

@@ -331,6 +331,18 @@
     - name: Report instance upgraded
       ansible.builtin.debug:
         msg: "Canasta upgraded successfully!"
+      when: not (_start_update_failed | default(false) | bool)
+
+    # Recorded rather than failed so the remaining instances still upgrade.
+    - name: Record the failed update.php
+      ansible.builtin.set_fact:
+        _upgrade_failures: >-
+          {{ (_upgrade_failures | default([]))
+             + ["'" ~ instance_id ~ "': update.php failed"
+                ~ ((" for " ~ _start_update_failed_wikis | join(', '))
+                   if _start_update_failed_wikis | default([]) | length > 0
+                   else '')] }}
+      when: _start_update_failed | default(false) | bool
 
     - name: Report a failed startup composer update
       ansible.builtin.include_tasks: "{{ canasta_root }}/roles/mediawiki/tasks/report_composer_failure.yml"
