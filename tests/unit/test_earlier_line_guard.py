@@ -86,3 +86,47 @@ def test_anything_else_is_left_alone(setup, image):
     register, _ = setup
     register(site=image)
     assert _check() == 0
+
+
+def _git_checkout(script, tags):
+    """Make the CLI dir a git checkout holding `tags`."""
+    import subprocess
+    run = lambda *a: subprocess.run(["git", "-C", str(script)] + list(a),
+                                    check=True, capture_output=True)
+    run("init", "-q")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com",
+        "commit", "-q", "--allow-empty", "-m", "x")
+    for tag in tags:
+        run("tag", tag)
+
+
+def test_docker_mode_names_the_tag_file(setup, capsys):
+    register, config = setup
+    register(old="ghcr.io/canastawiki/canasta:3.6.2")
+    assert _check() == 1
+    err = capsys.readouterr().err
+    assert "latest 4.x version to %s" % (config / "cli_image_tag") in err
+    assert "curl" not in err
+
+
+def test_a_native_install_gets_the_installer_command(setup, capsys):
+    register, _ = setup
+    _git_checkout(canasta.SCRIPT_DIR,
+                  ["v3.6.8", "v4.35.6", "v4.35.7", "v5.0.0", "v5.0.1"])
+    register(old="ghcr.io/canastawiki/canasta:3.6.2")
+    assert _check() == 1
+    err = capsys.readouterr().err
+    assert "Put the CLI back on v4.35.7 with the installer" in err
+    assert ("| bash -s -- --native --version 4.35.7 --prefix %s"
+            % canasta.SCRIPT_DIR) in err
+    assert "--allow-major" in err
+
+
+def test_a_native_install_without_4x_tags_says_so(setup, capsys):
+    register, _ = setup
+    _git_checkout(canasta.SCRIPT_DIR, ["v5.0.1"])
+    register(old="ghcr.io/canastawiki/canasta:3.6.2")
+    assert _check() == 1
+    err = capsys.readouterr().err
+    assert "back on the latest 4.x release with the installer" in err
+    assert "--version <latest 4.x version>" in err
