@@ -25,6 +25,8 @@ description:
   - Reads the web container's new log lines, returns those of the startup
     maintenance scripts in C(output), and reports whether web is ready.
   - Retry it with C(until: result.ready or result.timed_out).
+  - C(update_failed) says whether update.php failed during the start, and
+    C(update_failed_wikis) names the wikis of a farm it failed for.
 options:
   inspect_command:
     description: The container runtime command, such as docker or podman.
@@ -78,10 +80,13 @@ SCRIPT_START = "Run maintenance script:"
 # follows. Lines before it are setup, including the trace of a multi-line
 # command, whose continuation lines carry no trace prefix.
 WIKI_START = "Running maintenance/"
+# A single wiki's failure ends the scripts; a farm goes on with its next wiki
+# after "...was running for wiki: <id>", which this line also begins.
+SINGLE_WIKI_FAILED = "An error occurred when auto-update script was running"
+WIKI_FAILED = re.compile(re.escape(SINGLE_WIKI_FAILED) + r" for wiki: (\S+)")
 SECTION_ENDS = (
     "Auto-update completed",
     "Auto update script is disabled",
-    "An error occurred when auto-update script was running",
 )
 RELAY_HEADER = "web is running its startup maintenance scripts:"
 # The image's scripts run with xtrace on. Its lines repeat every command,
@@ -148,6 +153,8 @@ def new_state(container, now, started):
         "seen_at_last": 0,
         "last_output": now,
         "scripts_since": None,
+        "update_failed": False,
+        "update_failed_wikis": [],
     }
 
 
@@ -198,7 +205,15 @@ def advance(state, entries, now, started_after, heartbeat):
                 emitted = [RELAY_HEADER] + buffered[starts[-1] if starts
                                                     else len(buffered) - 1:]
                 state["buffer"] = []
-        if any(end in line for end in SECTION_ENDS):
+        failed = WIKI_FAILED.search(line)
+        if failed:
+            state["update_failed"] = True
+            if failed.group(1) not in state["update_failed_wikis"]:
+                state["update_failed_wikis"].append(failed.group(1))
+        elif SINGLE_WIKI_FAILED in line:
+            state["update_failed"] = True
+        if (any(end in line for end in SECTION_ENDS)
+                or (SINGLE_WIKI_FAILED in line and not failed)):
             state["section"] = "after"
             state["relaying"] = False
             state["buffer"] = []
@@ -233,7 +248,12 @@ def load_state(path, container):
             state = json.load(handle)
     except (OSError, ValueError):
         return None
-    return state if state.get("container") == container else None
+    if state.get("container") != container:
+        return None
+    # A state file written before these were kept.
+    state.setdefault("update_failed", False)
+    state.setdefault("update_failed_wikis", [])
+    return state
 
 
 def poll(run, inspect, container, check, started_after, limit, heartbeat,
@@ -279,6 +299,8 @@ def poll(run, inspect, container, check, started_after, limit, heartbeat,
         "status": status,
         "timed_out": expired,
         "maintenance": state["section"] == "in",
+        "update_failed": state["update_failed"],
+        "update_failed_wikis": state["update_failed_wikis"],
         "output": "\n".join(output),
         "waited": int(now - state["first_poll"]),
     }

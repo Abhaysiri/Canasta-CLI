@@ -663,6 +663,29 @@
     - _start_web_podman_ready is not skipped
     - not (_start_web_podman_ready.ready | default(false))
 
+# Output: _start_update_failed and _start_update_failed_wikis, for this start
+# only, so an upgrade of the next instance does not inherit them.
+- name: Note whether update.php failed during the start
+  ansible.builtin.set_fact:
+    _start_update_failed: >-
+      {{ (_start_web_health.update_failed | default(false) | bool)
+         or (_start_web_podman_ready.update_failed | default(false) | bool) }}
+    _start_update_failed_wikis: >-
+      {{ (_start_web_health.update_failed_wikis | default([]))
+         + (_start_web_podman_ready.update_failed_wikis | default([])) }}
+
+# web starts Apache after a failed update.php, so the start goes on; the
+# failed wiki runs on a database schema its code may not match.
+- name: Warn that update.php failed
+  ansible.builtin.debug:
+    msg: >-
+      {% set wikis = _start_update_failed_wikis -%}
+      Warning: update.php failed for {{ ('wiki' ~ ('s' if wikis | length > 1
+      else '') ~ ' ' ~ wikis | join(', ') ~ ' of ') if wikis else ''
+      }}instance '{{ instance_id }}' (its output is above). Once
+      the cause is fixed, run 'canasta maintenance update -i {{ instance_id }}'.
+  when: _start_update_failed | bool
+
 # The account lives in the database server, so a restored or rebuilt db
 # volume can lack it while .env still names it. Put it back on every
 # start that did not already do so before web started.
