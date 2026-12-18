@@ -13,6 +13,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -56,6 +57,7 @@ from direct_commands._helpers import (
 )
 from canasta_self_update import (
     _install_group_shared,
+    _pick_latest_release_tag,
     _version_major,
     self_update_cli,
 )
@@ -1710,14 +1712,36 @@ def check_earlier_line_instances():
     print("Error: these instances run a Canasta release from before %d.x:\n%s\n"
           "The move to %d.x goes through the latest %d.x release of the CLI, "
           "which checks and backs up every instance first, and that did not "
-          "happen. No instance was upgraded. Put the CLI back on the latest "
-          "%d.x release and run 'canasta upgrade --allow-major' there. In "
-          "Docker mode, write that version to %s and run "
-          "'canasta upgrade --allow-major'."
-          % (major, "\n".join(earlier), major, major - 1, major - 1,
-             os.path.join(get_config_dir(), "cli_image_tag")),
+          "happen. No instance was upgraded. %s"
+          % (major, "\n".join(earlier), major, major - 1,
+             _way_back_to(major - 1)),
           file=sys.stderr)
     sys.exit(1)
+
+
+def _way_back_to(major):
+    """How to put this install back on the latest release of `major` and
+    move from there."""
+    if not os.path.isdir(os.path.join(SCRIPT_DIR, ".git")):
+        return ("Write the latest %d.x version to %s and run 'canasta "
+                "upgrade --allow-major'."
+                % (major, os.path.join(get_config_dir(), "cli_image_tag")))
+    try:
+        tags = subprocess.run(
+            ["git", "-C", SCRIPT_DIR, "tag", "-l", "v*"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            universal_newlines=True, timeout=10, check=False).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        tags = []
+    tag = _pick_latest_release_tag(tags, max_major=major, min_major=major)
+    # The installer reinstalls over the checkout, venv included, which a
+    # checkout of the tag alone would leave on this release's requirements.
+    return ("Put the CLI back on %s with the installer, then run 'canasta "
+            "upgrade --allow-major':\n  curl -fsSL https://get.canasta.wiki "
+            "| bash -s -- --native --version %s --prefix %s"
+            % (tag or "the latest %d.x release" % major,
+               tag[1:] if tag else "<latest %d.x version>" % major,
+               shlex.quote(SCRIPT_DIR)))
 
 
 def record_major_move(major):
