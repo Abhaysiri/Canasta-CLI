@@ -1965,7 +1965,8 @@ commands:
       Run standard MediaWiki maintenance: update.php, runJobs.php,
       and Semantic MediaWiki rebuildData.php on wikis that load SMW.
       rebuildData.php is skipped on a wiki whose update.php or
-      runJobs.php failed.
+      runJobs.php failed. A wiki whose rebuildData.php fails is reported
+      as failed.
     examples:
       - "canasta maintenance update"
       - "canasta maintenance update -w mywiki --skip-jobs"

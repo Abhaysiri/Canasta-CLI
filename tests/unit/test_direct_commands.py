@@ -4061,6 +4061,46 @@ class TestMaintenanceUpdate:
                 in err)
         assert "Maintenance update failed for: main" in err
 
+    def test_smw_rebuild_failure_fails_the_update(self, monkeypatch, capsys):
+        # rebuildData.php only runs where SMW is loaded, so a non-zero exit
+        # means the rebuild stopped partway.
+        self._patch_resolve(monkeypatch, wikis=["main", "draft"])
+        fake_exec, _ = self._fake_smw_exec({
+            "main": (0, "SMW_LOADED=1\n"),
+            "draft": (0, "SMW_LOADED=1\n"),
+        })
+        monkeypatch.setattr(direct_commands._helpers, "_exec_in_container",
+                            fake_exec)
+
+        def fake_stream(inst_id, inst, command, service="web",
+                        retry_on_reset=False, user=None):
+            if "rebuildData.php --wiki='main'" in command:
+                return 255
+            return 0
+
+        monkeypatch.setattr(direct_commands._helpers, "_stream_in_container",
+                            fake_stream)
+        rc = direct_commands.maintenance.cmd_maintenance_update(self._args())
+        assert rc == 255
+        captured = capsys.readouterr()
+        assert "rebuildData.php failed for wiki 'main'." in captured.err
+        assert "Maintenance update failed for: main" in captured.err
+        assert "Maintenance update complete for: draft" in captured.out
+        assert "main" not in captured.out
+
+    def test_smw_rebuild_success_keeps_rc_zero(self, monkeypatch, capsys):
+        self._patch_resolve(monkeypatch, wikis=["main"])
+        fake_exec, _ = self._fake_smw_exec({"main": (0, "SMW_LOADED=1\n")})
+        monkeypatch.setattr(direct_commands._helpers, "_exec_in_container",
+                            fake_exec)
+        commands = self._stream_recorder(monkeypatch)
+        rc = direct_commands.maintenance.cmd_maintenance_update(self._args())
+        assert rc == 0
+        assert any("rebuildData.php" in c for c in commands)
+        captured = capsys.readouterr()
+        assert "Maintenance update complete for: main" in captured.out
+        assert "failed" not in captured.err
+
     def test_smw_probe_failure_skips_with_warning(self, monkeypatch, capsys):
         self._patch_resolve(monkeypatch, wikis=["main", "draft"])
         fake_exec, _ = self._fake_smw_exec({

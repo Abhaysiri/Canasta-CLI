@@ -235,16 +235,20 @@ def cmd_maintenance_update(args):
                     )
                     continue
                 print("\n=== rebuildData.php (%s) ===" % w, file=sys.stderr)
-                # Match the playbook: SMW rebuild failures don't
-                # poison the overall rc — the wiki may simply not have
-                # SMW data yet.
-                _helpers._stream_in_container(
+                rc = _helpers._stream_in_container(
                     inst_id, inst,
                     "php extensions/SemanticMediaWiki/maintenance/"
                     "rebuildData.php --wiki=%s" % _helpers._shell_quote(w),
                     retry_on_reset=True,  # rebuildData.php is idempotent
                     user=_helpers.WEB_USER,
                 )
+                if rc != 0:
+                    print(
+                        "\nrebuildData.php failed for wiki '%s'." % w,
+                        file=sys.stderr,
+                    )
+                    overall_rc = rc
+                    failed.add(w)
 
     completed = [w for w in wikis if w not in failed]
     if completed:
