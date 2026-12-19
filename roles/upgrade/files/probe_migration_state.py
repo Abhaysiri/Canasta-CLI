@@ -17,7 +17,8 @@ Output JSON shape:
     "host_dirs": [str],
     "override_services": [str],
     "sidecar_names": [str],
-    "search_settings": {"only": [str], "mixed": [str]}
+    "search_settings": {"only": [str], "mixed": [str]},
+    "gitops_es_vars": {KEY: value-string}  # this host's Elasticsearch vars
   }
 """
 import json
@@ -301,6 +302,33 @@ def search_settings(base):
     return found
 
 
+# The gitops placeholders of the Elasticsearch keys, by .env key.
+ES_PLACEHOLDERS = {
+    "CANASTA_ENABLE_ELASTICSEARCH": "canasta_enable_elasticsearch",
+    "CANASTA_ELASTICSEARCH_HEAP": "canasta_elasticsearch_heap",
+    "CANASTA_ELASTICSEARCH_IMAGE": "canasta_elasticsearch_image",
+}
+
+
+def gitops_es_vars(base):
+    """This gitops host's Elasticsearch values in hosts/<host>/vars.yaml,
+    by .env key. Only these keys are read, since the file holds secrets."""
+    try:
+        with open(os.path.join(base, ".gitops-host")) as f:
+            host = f.read().strip()
+        with open(os.path.join(base, "hosts", host, "vars.yaml")) as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    found = {}
+    for key, placeholder in ES_PLACEHOLDERS.items():
+        m = re.search(r"^%s:[ \t]*(.*?)[ \t]*$" % re.escape(placeholder),
+                      text, re.M)
+        if m:
+            found[key] = m.group(1).strip("'\"")
+    return found
+
+
 def env_has_bare_dollar(path):
     """True if a bare (unquoted) .env value contains a `$` other than the
     `$$` escape, which Compose expands."""
@@ -389,6 +417,7 @@ def main():
             os.path.join(base, "config", "sidecars.yaml"),
         ),
         "search_settings": search_settings(base),
+        "gitops_es_vars": gitops_es_vars(base),
     }
 
     print(json.dumps(state))

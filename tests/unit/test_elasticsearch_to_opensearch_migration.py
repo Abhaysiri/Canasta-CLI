@@ -81,6 +81,7 @@ def _run(tmp_path, inst, extra_env=None):
         "connection": "local",
         "gather_facts": False,
         "vars": {"instance_path": str(inst),
+                 "canasta_root": REPO_ROOT,
                  "inspect_command": str(runtime),
                  "_mig": _probe(inst),
                  "_test_calls": [],
@@ -150,7 +151,62 @@ class TestProbe:
         assert [os.path.basename(p) for p in found["mixed"]] == ["Search.php"]
 
 
+def _gitops_instance(tmp_path, env, host_vars):
+    """An instance on gitops host 'prod' whose hosts/prod/vars.yaml holds
+    host_vars, in a git repo so the migration can stage it."""
+    inst = _instance(tmp_path, env)
+    (inst / ".gitops-host").write_text("prod\n")
+    (inst / "hosts" / "prod").mkdir(parents=True)
+    (inst / "hosts" / "prod" / "vars.yaml").write_text(yaml.safe_dump(host_vars))
+    subprocess.run(["git", "init", "-q", str(inst)], check=True)
+    return inst
+
+
+class TestProbeGitopsVars:
+    def test_reads_only_the_elasticsearch_vars(self, tmp_path):
+        inst = _gitops_instance(tmp_path, {}, {
+            "canasta_enable_elasticsearch": True,
+            "canasta_elasticsearch_heap": "2g",
+            "mysql_password": "secret"})
+        assert _probe(inst)["gitops_es_vars"] == {
+            "CANASTA_ENABLE_ELASTICSEARCH": "true",
+            "CANASTA_ELASTICSEARCH_HEAP": "2g"}
+
+    def test_a_non_gitops_instance_has_none(self, tmp_path):
+        assert _probe(_instance(tmp_path, ES_ON))["gitops_es_vars"] == {}
+
+
 class TestMigration:
+    def test_a_setting_left_only_in_the_gitops_vars_is_moved(self, tmp_path):
+        # A pull rendered .env from an env.template another host's move had
+        # already changed, so the keys are only in this host's vars.
+        inst = _gitops_instance(
+            tmp_path, {"COMPOSE_PROFILES": "internal-db,elasticsearch"},
+            {"canasta_enable_elasticsearch": True,
+             "canasta_elasticsearch_heap": "2g",
+             "canasta_enable_varnish": False})
+        _, calls, _ = _run(tmp_path, inst)
+        assert calls == [{
+            "file": "set.yml",
+            "settings": "CANASTA_ENABLE_OPENSEARCH=true CANASTA_OPENSEARCH_HEAP=2g",
+            "keys": ""}]
+        assert yaml.safe_load(
+            (inst / "hosts" / "prod" / "vars.yaml").read_text()) == {
+                "canasta_enable_varnish": False}
+        staged = subprocess.run(
+            ["git", "-C", str(inst), "diff", "--cached", "--name-only"],
+            capture_output=True, text=True, check=True).stdout.split()
+        assert staged == ["hosts/prod/vars.yaml"]
+        assert _env(inst)["COMPOSE_PROFILES"] == "internal-db"
+
+    def test_a_setting_in_env_wins_over_the_gitops_vars(self, tmp_path):
+        inst = _gitops_instance(
+            tmp_path, {"CANASTA_ENABLE_ELASTICSEARCH": "false"},
+            {"canasta_enable_elasticsearch": True})
+        _, calls, _ = _run(tmp_path, inst, extra_env={
+            "FAKE_NO_CONTAINER": "1", "FAKE_NO_VOLUME": "1"})
+        assert [c["file"] for c in calls] == ["_unset_config.yml"]
+
     def test_moves_search_to_opensearch(self, tmp_path):
         inst = _instance(tmp_path, dict(ES_ON, CANASTA_ELASTICSEARCH_HEAP="2g"),
                          {"config/settings/global/Search.php": SEARCH_PHP})

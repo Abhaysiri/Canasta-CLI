@@ -7,12 +7,31 @@
 # Runs before the stack files are rewritten, while the old elasticsearch
 # service is still defined.
 
+# A key missing from .env is read from this host's gitops vars: once the
+# first host in a repo has moved, env.template no longer names the
+# Elasticsearch keys, so a pull renders .env without them while the vars
+# still hold this host's values.
 # Facts persist across the upgrade loop's instances, so each is set here
 # whatever the instance.
 - name: Note the instance's Elasticsearch settings
   ansible.builtin.set_fact:
+    _mig_es: >-
+      {{ (_mig.gitops_es_vars | default({}))
+         | combine(_mig.env | default({}) | dict2items
+                   | selectattr('key', 'in', (_mig.env_present | default({}))
+                                | dict2items | selectattr('value')
+                                | map(attribute='key') | list)
+                   | items2dict) }}
+    _mig_es_vars_only: >-
+      {{ (_mig.gitops_es_vars | default({})).keys()
+         | reject('in', (_mig.env_present | default({})) | dict2items
+                        | selectattr('value') | map(attribute='key') | list)
+         | list }}
+
+- name: Note whether the instance searched with Elasticsearch
+  ansible.builtin.set_fact:
     _mig_es_on: >-
-      {{ (_mig.env.CANASTA_ENABLE_ELASTICSEARCH | default('') | lower) == 'true' }}
+      {{ (_mig_es.CANASTA_ENABLE_ELASTICSEARCH | default('') | lower) == 'true' }}
     _mig_es_keys: >-
       {{ ['CANASTA_ENABLE_ELASTICSEARCH', 'CANASTA_ELASTICSEARCH_HEAP',
           'CANASTA_ELASTICSEARCH_IMAGE']
@@ -38,8 +57,8 @@
       vars:
         config_settings_override: >-
           CANASTA_ENABLE_OPENSEARCH=true{{
-          (' CANASTA_OPENSEARCH_HEAP=' ~ _mig.env.CANASTA_ELASTICSEARCH_HEAP)
-          if (_mig.env.CANASTA_ELASTICSEARCH_HEAP | default('') | length > 0
+          (' CANASTA_OPENSEARCH_HEAP=' ~ _mig_es.CANASTA_ELASTICSEARCH_HEAP)
+          if (_mig_es.CANASTA_ELASTICSEARCH_HEAP | default('') | length > 0
               and not (_mig.env_present.CANASTA_OPENSEARCH_HEAP | default(false) | bool))
           else '' }}
         no_restart: true
@@ -57,6 +76,13 @@
         keys: "{{ _mig_es_keys | join(' ') }}"
       when: _mig_es_keys | length > 0
 
+    # env.template has no line for these keys any more, so config unset
+    # would leave them in the vars.
+    - name: Remove the Elasticsearch settings from this host's gitops vars
+      ansible.builtin.include_tasks: >-
+        {{ canasta_root }}/roles/upgrade/tasks/remove_gitops_es_vars.yml
+      when: _mig_es_vars_only | length > 0
+
     - name: Report the Elasticsearch image setting removed
       ansible.builtin.debug:
         msg: >-
@@ -64,7 +90,7 @@
           built for Elasticsearch. Plugins for the host's OpenSearch go in an
           image built from opensearch/docker-compose.override.yml in the
           host's Canasta config directory.
-      when: (_mig.env.CANASTA_ELASTICSEARCH_IMAGE | default('')) | length > 0
+      when: (_mig_es.CANASTA_ELASTICSEARCH_IMAGE | default('')) | length > 0
 
     - name: Read COMPOSE_PROFILES for the Elasticsearch profile
       canasta_env:

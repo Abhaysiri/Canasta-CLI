@@ -218,6 +218,19 @@
   ansible.builtin.include_tasks: >-
     {{ canasta_root }}/roles/gitops/tasks/stage_haproxy_backend_cfg.yml
 
+# The crontab entry can be gone while config/backup-schedule.yml is kept: a
+# 4.x gitops pull of a repo a 5.x host already moved deletes the file and
+# removes the entry, and putting the file back doesn't restore the entry.
+- name: Check for a persisted backup schedule
+  ansible.builtin.stat:
+    path: "{{ instance_path }}/config/backup-schedule.yml"
+  register: _upgrade_backup_schedule
+
+- name: Re-apply the backup schedule from instance state
+  ansible.builtin.include_tasks: >-
+    {{ canasta_root }}/roles/compose/tasks/backup_schedule_rematerialize.yml
+  when: _upgrade_backup_schedule.stat.exists
+
 # Facts persist across the instances of one upgrade run, so clear the image
 # change signal before this instance sets its own.
 - name: Reset image change signals for this instance

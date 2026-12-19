@@ -1,0 +1,43 @@
+---
+# Drop the Elasticsearch placeholders from this gitops host's vars.yaml and
+# stage the file.
+# Input: instance_path, _mig_es_vars_only (the .env keys found only there)
+
+- name: Read .gitops-host
+  ansible.builtin.slurp:
+    src: "{{ instance_path }}/.gitops-host"
+  register: _mig_es_host_raw
+
+- name: Note the vars file and the placeholders to drop
+  ansible.builtin.set_fact:
+    _mig_es_vars_file: >-
+      {{ instance_path }}/hosts/{{ _mig_es_host_raw.content | b64decode | trim }}/vars.yaml
+    _mig_es_placeholders: "{{ _mig_es_vars_only | map('lower') | list }}"
+
+# vars.yaml holds passwords and keys.
+- name: Read this host's vars
+  ansible.builtin.slurp:
+    src: "{{ _mig_es_vars_file }}"
+  register: _mig_es_vars_raw
+  no_log: true
+
+- name: Drop the Elasticsearch placeholders
+  ansible.builtin.set_fact:
+    _mig_es_kept_vars: >-
+      {{ (_mig_es_vars_raw.content | b64decode | from_yaml | default({}, true))
+         | dict2items | rejectattr('key', 'in', _mig_es_placeholders)
+         | items2dict }}
+  no_log: true
+
+- name: Write the vars without the Elasticsearch placeholders
+  ansible.builtin.copy:
+    content: "{{ _mig_es_kept_vars | to_nice_yaml(indent=2) }}"
+    dest: "{{ _mig_es_vars_file }}"
+    mode: "0600"
+  no_log: true
+
+- name: Stage the vars
+  ansible.builtin.command:
+    argv: [git, add, "{{ _mig_es_vars_file }}"]
+    chdir: "{{ instance_path }}"
+  changed_when: true
