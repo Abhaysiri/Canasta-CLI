@@ -800,6 +800,9 @@ def generate_all_pages(data):
 
 # --- MediaWiki API client ---
 
+USER_AGENT = "canasta-cli-wiki-publisher"
+
+
 class MediaWikiClient:
     def __init__(self, api_url, user, password):
         self.api_url = api_url
@@ -807,6 +810,8 @@ class MediaWikiClient:
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(cj)
         )
+        # canasta.wiki's Cloudflare rejects urllib's default User-Agent.
+        self.opener.addheaders = [("User-Agent", USER_AGENT)]
         self._login(user, password)
 
     def _open(self, target, data=None):

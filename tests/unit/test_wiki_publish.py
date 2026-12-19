@@ -11,6 +11,7 @@ import sys
 
 import pytest
 import urllib.error
+import urllib.request
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -1236,3 +1237,26 @@ class TestPublishSkipsUnchangedPages:
             stored={"CLI:Canasta same": "body"},
         )
         assert stub.edits == []
+
+
+class TestClientUserAgent:
+    """Every API request must carry the publisher's own User-Agent:
+    canasta.wiki's Cloudflare returns 403 to urllib's default one."""
+
+    def test_requests_carry_the_publisher_user_agent(self, monkeypatch):
+        monkeypatch.setattr(wp.MediaWikiClient, "_login", lambda *a: None)
+        client = wp.MediaWikiClient("https://wiki.example.com/w/api.php", "u", "p")
+        seen = {}
+
+        class Capture(urllib.request.BaseHandler):
+            handler_order = 100
+
+            def https_open(self, req):
+                seen["ua"] = req.get_header("User-agent")
+                raise urllib.error.URLError("stop")
+
+        client.opener.add_handler(Capture())
+        with pytest.raises(urllib.error.URLError):
+            client.opener.open("https://wiki.example.com/w/api.php")
+        assert seen["ua"] == wp.USER_AGENT
+        assert not seen["ua"].startswith("Python-urllib")
