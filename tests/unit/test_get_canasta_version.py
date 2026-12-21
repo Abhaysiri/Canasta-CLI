@@ -118,10 +118,11 @@ def _latest(tag_lines, git=True):
 
 def test_the_default_is_the_latest_release_of_the_default_major():
     refs = " ".join(f"'0 refs/tags/{t}'" for t in
-                    ["v4.9.0", "v4.35.1", "v5.0.0-rc.2", "v5.0.0", "v5.1.0"])
-    assert "tag=v4.35.1" in _latest(refs)
+                    ["v4.35.1", "v5.0.0-rc.2", "v5.0.0", "v5.10.0", "v5.9.1",
+                     "v6.0.0-rc.1", "v6.0.0"])
+    assert "tag=v5.10.0" in _latest(refs)
 
 
 def test_the_tags_api_fallback_keeps_the_default_major():
-    names = " ".join(f"'\"name\": \"{t}\",'" for t in ["v5.0.0", "v4.35.1", "v4.9.0"])
-    assert "tag=v4.35.1" in _latest(names, git=False)
+    names = " ".join(f"'\"name\": \"{t}\",'" for t in ["v6.0.0", "v5.0.2", "v5.0.10", "v4.35.1"])
+    assert "tag=v5.0.10" in _latest(names, git=False)
