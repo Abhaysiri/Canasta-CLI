@@ -54,7 +54,7 @@ DEV=false
 VERSION_TAG=""
 # The major version a default install gets. A newer major is installed only
 # with --version.
-DEFAULT_MAJOR=4
+DEFAULT_MAJOR=5
 
 # --- Helpers -----------------------------------------------------------------
 
@@ -68,7 +68,7 @@ need_cmd() {
     fi
 }
 
-# Highest release tag of DEFAULT_MAJOR on the repo (e.g. v4.0.4); empty on
+# Highest release tag of DEFAULT_MAJOR on the repo (e.g. v5.0.2); empty on
 # failure. Prefers git ls-remote (no API rate limits); falls back to the
 # GitHub tags API via curl. The Releases API is intentionally not used — it
 # pins v3.7.0 as 'latest' for legacy clients.
