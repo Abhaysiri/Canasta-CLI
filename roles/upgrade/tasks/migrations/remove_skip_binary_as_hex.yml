@@ -34,9 +34,15 @@
           {% endif %}
           {% endfor %}
 
-    - name: Write cleaned my.cnf (only if it changed)
+    # The cleaned content always ends in one newline, and a gitops render
+    # ends my.cnf in two. Comparing with trailing newlines included would
+    # rewrite a file that drops no line, and the next 'gitops pull' would
+    # re-render it and report that my.cnf changed and needs a restart.
+    - name: Write cleaned my.cnf (only if a line was removed)
       ansible.builtin.copy:
         content: "{{ _mycnf_cleaned }}"
         dest: "{{ instance_path }}/my.cnf"
         mode: "0644"
-      when: _mycnf_original != _mycnf_cleaned
+      when: >-
+        _mycnf_original | regex_replace('\n+$', '')
+        != _mycnf_cleaned | regex_replace('\n+$', '')
