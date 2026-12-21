@@ -1,7 +1,9 @@
 """Tests for direct_commands.py — Ansible-bypassing command implementations."""
 
+import inspect
 import json
 import os
+import socket
 import subprocess
 import sys
 
@@ -266,6 +268,41 @@ class TestProbeWiki:
         assert direct_commands._helpers._probe_wiki(
             "example-wiki.com", "prod1"
         ) == direct_commands._helpers.WIKI_UNREACHABLE
+
+    def test_remote_curl_gives_up_before_ssh(self, monkeypatch):
+        ssh_timeout = inspect.signature(
+            direct_commands._helpers._ssh_run).parameters["timeout"].default
+        sent = []
+        monkeypatch.setattr(
+            direct_commands._helpers, "_ssh_run",
+            lambda host, cmd: sent.append(cmd) or (28, ""),
+        )
+        direct_commands._helpers._probe_wiki("https://example-wiki.com", "prod1")
+        limit = direct_commands._helpers._WIKI_PROBE_TIMEOUT
+        assert len(sent) == 1
+        assert sent[0].startswith("curl -sSLk --max-time %d " % limit)
+        assert limit < ssh_timeout
+
+    def test_remote_wiki_that_never_answers_is_unreachable(
+            self, monkeypatch, tmp_path):
+        # A stand-in ssh runs the remote command here, against a server
+        # that accepts the connection and never answers.
+        ssh = tmp_path / "ssh"
+        ssh.write_text('#!/bin/bash\nexec bash -c "${@: -1}"\n')
+        ssh.chmod(0o755)
+        monkeypatch.setenv("PATH", "%s:%s" % (tmp_path, os.environ["PATH"]))
+        monkeypatch.setenv("CANASTA_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(direct_commands._helpers, "_WIKI_PROBE_TIMEOUT", 1)
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        try:
+            url = "http://127.0.0.1:%d" % server.getsockname()[1]
+            assert direct_commands._helpers._probe_wiki(
+                url, "prod1"
+            ) == direct_commands._helpers.WIKI_UNREACHABLE
+        finally:
+            server.close()
 
     def test_remote_reachable(self, monkeypatch):
         monkeypatch.setattr(
