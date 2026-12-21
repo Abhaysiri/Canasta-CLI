@@ -1616,6 +1616,12 @@ def _loopback_opener(port, context):
         urllib.request.ProxyHandler({}), _HTTPHandler, _HTTPSHandler)
 
 
+# Seconds one probe request may take. A remote probe must give up before
+# _ssh_run's own timeout, which would report a wiki that does not answer
+# as an unreachable host.
+_WIKI_PROBE_TIMEOUT = 15
+
+
 def _fetch_is_mediawiki(url, loopback_port=None):
     """True if url answers with a MediaWiki API reply.
 
@@ -1632,7 +1638,7 @@ def _fetch_is_mediawiki(url, loopback_port=None):
             urllib.request.HTTPSHandler(context=context))
     )
     try:
-        with opener.open(url, timeout=15) as resp:
+        with opener.open(url, timeout=_WIKI_PROBE_TIMEOUT) as resp:
             return _is_mediawiki_response(resp.read())
     except Exception:
         return False
@@ -1681,7 +1687,7 @@ def _fetch_is_mediawiki_from_host(url, loopback_port, instance_path):
     the request still names the wiki, so SNI and the Host header stay
     correct.
     """
-    curl_args = ["-sSLk", "--max-time", "15"]
+    curl_args = ["-sSLk", "--max-time", str(_WIKI_PROBE_TIMEOUT)]
     if loopback_port:
         parsed = urllib.parse.urlsplit(url)
         url_port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -1714,7 +1720,8 @@ def _probe_wiki(wiki_url, host, instance_path=""):
 
     transport_failed = False
     for url in _wiki_probe_urls(wiki_url):
-        rc, stdout = _ssh_run(host, "curl -sSLk " + _shell_quote(url))
+        rc, stdout = _ssh_run(host, "curl -sSLk --max-time %d %s"
+                              % (_WIKI_PROBE_TIMEOUT, _shell_quote(url)))
         # OpenSSH reserves 255 for its own transport failures; any other
         # non-zero rc means curl ran and failed on its own terms.
         if rc == 255:
