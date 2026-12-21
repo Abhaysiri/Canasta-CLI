@@ -67,7 +67,7 @@ def _run_purge(tmp_path, extra_vars):
         yaml.safe_dump([
             {"ansible.builtin.copy": {
                 "content": "{{ backup_args | to_json }}", "dest": str(out)}},
-            {"ansible.builtin.set_fact": {"_restic_result": {"stdout": ""}}},
+            {"ansible.builtin.set_fact": {"_restic_result": {"stdout": "[]"}}},
         ]))
     play = tmp_path / "play.yml"
     play.write_text(yaml.safe_dump([{

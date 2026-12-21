@@ -2815,6 +2815,11 @@ commands:
       (e.g. `--keep-within` or `--keep-last`) is required. The
       retention flags mirror restic's `forget` options.
 
+      The newest snapshot that has every database is always kept, even
+      when the policy would remove it, because without it nothing in the
+      repository can restore the databases. When every snapshot since
+      that one is `INCOMPLETE`, purge warns and lists them.
+
       Deleting snapshots cannot be undone, so preview the effect of a
       retention policy with `--dry-run` before running it for real.
     examples:

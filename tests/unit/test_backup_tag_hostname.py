@@ -118,7 +118,7 @@ def test_purge_maps_keep_tag_to_the_docker_host_name(tmp_path):
         yaml.safe_dump([
             {"ansible.builtin.copy": {
                 "content": "{{ backup_args | to_json }}", "dest": str(out)}},
-            {"ansible.builtin.set_fact": {"_restic_result": {"stdout": ""}}},
+            {"ansible.builtin.set_fact": {"_restic_result": {"stdout": "[]"}}},
         ]))
     _run(tmp_path, [{"ansible.builtin.include_tasks": PURGE}],
          {"canasta_root": str(root), "keep_tag": "keepme"},
