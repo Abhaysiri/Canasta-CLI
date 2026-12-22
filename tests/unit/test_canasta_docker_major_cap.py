@@ -6,11 +6,12 @@ native self-update's major cap and the checks and backups of
 """
 
 import os
+import subprocess
 from urllib.parse import urlparse
 
 import pytest
 
-from test_canasta_docker import assert_env_var, run_dry
+from test_canasta_docker import WRAPPER, assert_env_var, run_dry
 
 REPO = "ghcr.io/canastawiki/canasta-ansible:"
 TAGS_JSON = '[{"name": "v5.0.0"}, {"name": "v5.0.0-rc.1"}, {"name": "v4.34.1"}, {"name": "v4.30.0"}]'
@@ -122,6 +123,44 @@ def test_the_move_follows_the_checks():
     assert block.index('"$_major_rc" -ne 0') < block.index('> "$PINNED_TAG_FILE"')
     assert block.index('"$DRY_RUN" == "true"') < block.index('> "$PINNED_TAG_FILE"')
     assert block.index("pull") < block.index('> "$PINNED_TAG_FILE"')
+
+
+def test_upgrade_gets_the_host_crontab(stubs, tmp_path):
+    """`upgrade` re-applies each instance's backup schedule."""
+    out, _, _, _ = _upgrade(stubs, tmp_path, "4.34.1")
+    assert_env_var(out, "CANASTA_HOST_CRONTAB",
+                   str(tmp_path / "config" / ".host-crontab"))
+
+
+def test_a_remote_upgrade_leaves_the_host_crontab_alone(stubs, tmp_path):
+    out, _, _, _ = _upgrade(stubs, tmp_path, "4.34.1", ["-H", "prod1"])
+    assert not any("CANASTA_HOST_CRONTAB" in a for a in out)
+
+
+def test_the_move_also_installs_the_host_crontab(stubs, tmp_path):
+    """`upgrade` hands over the host crontab, which must not end the run
+    before the CLI moves to the new major."""
+    bin_dir, _ = stubs
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "cli_image_tag").write_text("4.34.1\n")
+    installed = tmp_path / "installed-crontab"
+    for name, body in (
+            ("docker", '[ "$1" = run ] && echo "0 2 * * * backup" >> "%s"\nexit 0\n'
+             % (config / ".host-crontab")),
+            ("crontab", '[ "$1" = -l ] && exit 1\ncat "$1" > "%s"\n' % installed)):
+        path = os.path.join(bin_dir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+    env = dict(os.environ, CANASTA_CONFIG_DIR=str(config), TAGS_JSON=TAGS_JSON,
+               PATH=bin_dir + os.pathsep + os.environ["PATH"])
+    env.pop("CANASTA_DOCKER_DRY_RUN", None)
+    result = subprocess.run([WRAPPER, "upgrade", "--allow-major"], env=env,
+                            cwd=str(tmp_path), capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert installed.read_text() == "0 2 * * * backup\n"
+    assert (config / "cli_image_tag").read_text().strip() == "5.0.0"
 
 
 class TestDevStaysWithinTheMajor:
