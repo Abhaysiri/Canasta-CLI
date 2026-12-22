@@ -788,6 +788,7 @@ fi
 #                                       maintenance schedules)
 #   - start, restart                   (finish a restore whose restart
 #                                       failed, re-materializing its schedules)
+#   - upgrade                          (re-applies the backup schedule)
 # Remote (-H) instances leave this file untouched and run through the
 # container/ansible unchanged (the crontab lives on the remote host).
 SCHEDULE_CRONTAB_FILE=""
@@ -803,7 +804,7 @@ for _arg in "$@"; do
         case "$_arg" in add|list|remove) _sched_hit=true ;; esac
     fi
     [[ -z "$_sched_prev" && "$_arg" == "delete" ]] && _sched_hit=true
-    [[ -z "$_sched_prev" && ( "$_arg" == "start" || "$_arg" == "restart" ) ]] && _sched_hit=true
+    [[ -z "$_sched_prev" && ( "$_arg" == "start" || "$_arg" == "restart" || "$_arg" == "upgrade" ) ]] && _sched_hit=true
     [[ "$_sched_prev" == "backup" && "$_arg" == "restore" ]] && _sched_hit=true
     [[ "$_sched_prev" == "gitops" && "$_arg" == "pull" ]] && _sched_hit=true
     if [[ "$_sched_hit" == "true" ]]; then
@@ -870,11 +871,12 @@ if [[ -n "${CANASTA_DOCKER_DRY_RUN:-}" ]]; then
     exit 0
 fi
 
-# Local 'backup schedule' commands: hand the container a snapshot of the
-# host crontab to edit, then install whatever it wrote back. Bypasses
-# 'exec' so we regain control after the container exits. A run that
-# leaves the file unchanged (such as 'list') installs nothing.
-if [[ -n "$SCHEDULE_CRONTAB_FILE" ]]; then
+# Local commands that touch the backup schedule: hand the container a
+# snapshot of the host crontab to edit, then install whatever it wrote
+# back. Bypasses 'exec' so we regain control after the container exits. A
+# run that leaves the file unchanged (such as 'list') installs nothing.
+run_with_host_crontab() {
+    local _crontab_before _crontab_after _sched_rc
     crontab -l > "$SCHEDULE_CRONTAB_FILE" 2>/dev/null || : > "$SCHEDULE_CRONTAB_FILE"
     _crontab_before="$(cksum < "$SCHEDULE_CRONTAB_FILE")"
     _sched_rc=0
@@ -893,7 +895,14 @@ if [[ -n "$SCHEDULE_CRONTAB_FILE" ]]; then
         fi
     fi
     rm -f "$SCHEDULE_CRONTAB_FILE"
-    exit "$_sched_rc"
+    return "$_sched_rc"
+}
+
+# A move to a higher major has more to do after the run; see below.
+if [[ -n "$SCHEDULE_CRONTAB_FILE" && -z "$MAJOR_TAG" ]]; then
+    _run_rc=0
+    run_with_host_crontab "$@" || _run_rc=$?
+    exit "$_run_rc"
 fi
 
 # 'upgrade --allow-major' to a higher major: the CLI in $IMAGE, the latest
@@ -901,9 +910,13 @@ fi
 # the new major and backs it up. The CLI moves only when all of that passed.
 if [[ -n "$MAJOR_TAG" ]]; then
     _major_rc=0
-    "$CONTAINER_ENGINE" run ${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"} --rm "${DOCKER_RUN_FLAGS[@]}" \
-        "${MOUNTS[@]}" \
-        "$IMAGE" "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || _major_rc=$?
+    if [[ -n "$SCHEDULE_CRONTAB_FILE" ]]; then
+        run_with_host_crontab "$@" || _major_rc=$?
+    else
+        "$CONTAINER_ENGINE" run ${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"} --rm "${DOCKER_RUN_FLAGS[@]}" \
+            "${MOUNTS[@]}" \
+            "$IMAGE" "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || _major_rc=$?
+    fi
     if [[ "$_major_rc" -ne 0 ]]; then
         echo "Canasta CLI stays on $IMAGE, and no instance moved to ${MAJOR_TAG%%.*}.x." >&2
         exit "$_major_rc"
