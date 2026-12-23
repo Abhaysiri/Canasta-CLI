@@ -20,7 +20,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 
-from filter_plugins.canasta_databases import canasta_wiki_db_user  # noqa: E402
+from filter_plugins.canasta_databases import canasta_wiki_db_user
 
 
 SCRIPT = os.path.join(REPO_ROOT, "roles", "compose", "files", "scripts",
